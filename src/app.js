@@ -61,30 +61,16 @@ let preferencesChildId = '';
 let petUiState = { foodTrayOpen: false, bathScrubActive: false, bathScrubCount: 0 };
 let lastScrubPoint = null;
 
-const widePreview = matchMedia('(min-width: 900px)');
-const previewModes = $('#previewModes');
+const wideViewport = matchMedia('(min-width: 900px)');
 const appFrame = $('#appFrame');
 
-function setPreviewMode(mode) {
-  const portrait = mode === 'portrait' || (mode === 'full' && !widePreview.matches);
-  appFrame.classList.remove('mode-landscape', 'mode-portrait', 'mode-full', 'is-landscape', 'is-portrait');
-  appFrame.classList.add('mode-' + mode, portrait ? 'is-portrait' : 'is-landscape');
-  $('#stage').classList.toggle('full', mode === 'full');
-  previewModes.querySelectorAll('button').forEach(button => {
-    const selected = button.dataset.pm === mode;
-    button.classList.toggle('on', selected);
-    button.setAttribute('aria-pressed', String(selected));
-  });
+function syncViewportLayout() {
+  const portrait = !wideViewport.matches;
+  appFrame.classList.toggle('is-portrait', portrait);
+  appFrame.classList.toggle('is-landscape', !portrait);
 }
-
-previewModes.addEventListener('click', event => {
-  const button = event.target.closest('button[data-pm]');
-  if (button) setPreviewMode(button.dataset.pm);
-});
-widePreview.addEventListener('change', () => {
-  if (appFrame.classList.contains('mode-full')) setPreviewMode('full');
-});
-if (matchMedia('(max-width: 680px)').matches) setPreviewMode('portrait');
+wideViewport.addEventListener('change', syncViewportLayout);
+syncViewportLayout();
 
 function resetFocusTimer(child, keepTask = false) {
   clearInterval(timerHandle);
