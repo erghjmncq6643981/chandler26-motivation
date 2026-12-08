@@ -277,7 +277,6 @@ function taskListHTML(child, list, dateStr, options = {}){
         : `<span class="tag gray">${dateStr > today ? '未到日期' : '未开启补卡'}</span>`;
     } else if(isDone) {
       right = `<span class="tag g">已完成 +${points}分</span>`;
-      if(isParent) right += `<button class="btn btn-gray btn-sm" data-a="uncomplete" data-v="${t.id}">撤销</button>`;
     }
     if(options.focusList && !isDone){
       right += `<button class="btn ${focusTaskId === t.id ? 'btn-pri' : 'btn-gho'} btn-sm" data-a="pickfocustask" data-v="${t.id}">${focusTaskId === t.id ? '🍅 专注中' : '🍅 专注'}</button>`;
@@ -288,11 +287,14 @@ function taskListHTML(child, list, dateStr, options = {}){
     const hasDetail = !!(t.detail && t.detail.trim());
     const rec = getTaskRecording(t, dateStr);
     const showRec = Boolean(rec) || isReadingTask(t);
+    const canUncomplete = isDone && (isParent || mayComplete);
     return `<div class="task-item">
       <div class="task-row">
         ${!isDone && canComplete && mayComplete
           ? `<button class="chk" data-a="complete" data-v="${t.id}" aria-label="完成作业"></button>`
-          : `<span class="chk ${isDone?'done':''}" role="img" aria-label="${isDone?'已完成':'未完成'}">${isDone?'✓':''}</span>`}
+          : (canUncomplete
+            ? `<button class="chk done" data-a="uncomplete" data-v="${t.id}" aria-label="取消完成" title="点击取消完成">✓</button>`
+            : `<span class="chk ${isDone?'done':''}" role="img" aria-label="${isDone?'已完成':'未完成'}">${isDone?'✓':''}</span>`)}
         <div class="task-body">
           <div class="task-title ${isDone?'finished':''}">${idx+1}. ${esc(t.title)}</div>
           <div class="task-meta">
@@ -1283,9 +1285,23 @@ document.addEventListener('click', async e => {
       closeModal(); S.tab = 'pets'; S.petSub = 'care'; saveState(); render(); break;
     }
     case 'uncomplete': {
-      if(S.role !== 'parent') break;
+      const t = tasksForDate(child, S.date).find(x => x.id === v);
+      if (!t || getTaskStatus(t, S.date) !== 'done') break;
+      if (S.role === 'child') {
+        if (!canChildCompleteOnDate(child, S.date)) {
+          toast('历史日期已锁定，请联系家长取消');
+          break;
+        }
+        const awarded = getTaskAwardedPoints(t, S.date);
+        if (child.points.balance < awarded) {
+          toast('积分已使用，无法自助取消，请联系家长处理');
+          break;
+        }
+      } else if (S.role !== 'parent') {
+        break;
+      }
       const pts = uncompleteTask(child, v, S.date);
-      if(pts){ saveState(); render(); toast(`已撤销完成，扣回 ${pts} 积分`); }
+      if (pts) { saveState(); render(); toast(`已取消完成，扣回 ${pts} 积分`); }
       break;
     }
     case 'deltask': {

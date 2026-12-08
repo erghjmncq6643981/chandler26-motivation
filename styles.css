@@ -171,6 +171,7 @@ button{cursor:pointer}
 .task-row{display:flex;align-items:flex-start;gap:12px}
 .chk{width:26px;height:26px;border-radius:50%;border:2px solid #FFB74D;flex-shrink:0;margin-top:2px;display:flex;align-items:center;justify-content:center;color:#fff;font-size:13px;font-weight:800;background:transparent}
 .chk.done{background:var(--green);border-color:var(--green)}
+button.chk.done:hover{opacity:.85}
 .task-body{flex:1;min-width:0}
 .task-title{font-size:14px;font-weight:600;line-height:1.45;color:#2B2B2B}
 .task-title.finished{text-decoration:line-through;color:#B0B0B8}
