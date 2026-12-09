@@ -1,5 +1,5 @@
 const cachePrefix = 'ipad-motivation-';
-const cacheName = cachePrefix + 'b8f1be0c0ca65287';
+const cacheName = cachePrefix + '909fa7bb50e799a7';
 const assets = [
   "./icons/icon-192.png",
   "./icons/icon-512.png",

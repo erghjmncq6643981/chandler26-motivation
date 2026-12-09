@@ -512,6 +512,17 @@ button.chk.done:hover{opacity:.85}
 .sync-fields label{display:block;font-size:12px;font-weight:600;color:#666;margin:10px 0 5px}
 .sync-fields input{width:100%;border:1px solid #E2E3E8;border-radius:12px;padding:10px 12px;font-size:16px;background:#FAFAFC;outline:none}
 .sync-fields input:focus{border-color:var(--ora-2);background:#fff}
+.sync-input-wrap{display:flex;align-items:center;gap:6px}
+.sync-input-wrap input{flex:1;min-width:0}
+.sync-info-list{display:flex;flex-direction:column;border:1px solid var(--line);border-radius:14px;background:#FFFDF9;overflow:hidden;margin-bottom:12px}
+.sync-info-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:11px 12px;border-bottom:1px solid var(--line);font-size:13px}
+.sync-info-row:last-child{border-bottom:0}
+.sync-info-k{color:var(--sub);font-weight:600;flex-shrink:0}
+.sync-info-v{display:flex;align-items:center;justify-content:flex-end;gap:6px;min-width:0;flex:1;text-align:right}
+.sync-mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;color:var(--txt);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sync-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.sync-log-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 2px;border-bottom:1px solid #F2F3F6;font-size:12px}
+.sync-log-row:last-child{border-bottom:0}
 
 .task-title,.task-detail,.parse-detail,.grp-item,.portrait-child-bar {
   overflow-wrap: anywhere;

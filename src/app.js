@@ -61,13 +61,72 @@ let settingsSection = '';
 let preferencesChildId = '';
 let petUiState = { foodTrayOpen: false, bathScrubActive: false, bathScrubCount: 0 };
 let lastScrubPoint = null;
+const CLOUD_SYNC_LOGS_KEY = 'chandler26-ipad-motivation-pwa:cloud-sync-logs';
 let cloudSyncCfg = loadCloudSyncConfig();
 let cloudSyncStatus = isCloudSyncConfigured(cloudSyncCfg) ? 'idle' : 'off';
 let cloudSyncError = '';
+let syncPassVisible = false;
 let syncDebounceTimer = null;
 let syncInFlight = false;
 let activeSyncPromise = null;
 let applyingCloudMerge = false;
+
+function loadCloudSyncLogs() {
+  try {
+    if (typeof localStorage === 'undefined') return [];
+    const parsed = JSON.parse(localStorage.getItem(CLOUD_SYNC_LOGS_KEY) || '[]');
+    return Array.isArray(parsed) ? parsed.slice(0, 10) : [];
+  } catch {
+    return [];
+  }
+}
+
+let cloudSyncLogs = loadCloudSyncLogs();
+
+function appendCloudSyncLog(entry) {
+  cloudSyncLogs = [{
+    at: nowStamp(),
+    ok: Boolean(entry?.ok),
+    version: Number(entry?.version || 0),
+    detail: String(entry?.detail || '')
+  }, ...cloudSyncLogs].slice(0, 10);
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(CLOUD_SYNC_LOGS_KEY, JSON.stringify(cloudSyncLogs));
+    }
+  } catch {}
+}
+
+function maskCloudKey(key) {
+  const k = String(key || '').trim();
+  if (!k) return '';
+  if (k.length <= 12) return '••••••••';
+  return `${k.slice(0, 6)}••••••${k.slice(-5)}`;
+}
+
+async function copyPlainText(text) {
+  const value = String(text || '');
+  if (!value) return false;
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(value);
+      return true;
+    }
+  } catch {}
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = value;
+    ta.setAttribute('readonly', '');
+    ta.style.cssText = 'position:fixed;top:-9999px;left:-9999px;opacity:0';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return Boolean(ok);
+  } catch {
+    return false;
+  }
+}
 
 const wideViewport = matchMedia('(min-width: 900px)');
 const appFrame = $('#appFrame');
@@ -189,6 +248,13 @@ async function runCloudSync(manual = false) {
         storage?.saveCloudConfig?.(cloudSyncCfg).catch(() => {});
       }
       cloudSyncStatus = 'synced';
+      appendCloudSyncLog({
+        ok: true,
+        version: res?.serverVersion || cloudSyncCfg?.serverVersion || 0,
+        detail: res?.uploadedAudioCount
+          ? `同步成功 · 上传 ${res.uploadedAudioCount} 段录音`
+          : (res?.changed ? '同步成功 · 已合并更新' : '同步成功 · 已是最新')
+      });
       render();
       if (manual) {
         toast(res?.uploadedAudioCount ? `云同步完成，已上传 ${res.uploadedAudioCount} 条录音` : '云同步完成');
@@ -197,6 +263,11 @@ async function runCloudSync(manual = false) {
     } catch (error) {
       cloudSyncStatus = typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'error';
       cloudSyncError = error?.message || '同步失败';
+      appendCloudSyncLog({
+        ok: false,
+        version: cloudSyncCfg?.serverVersion || 0,
+        detail: cloudSyncError
+      });
       render();
       if (manual) toast('同步失败：' + cloudSyncError);
       return false;
@@ -577,39 +648,92 @@ function preferenceChild() {
 
 function pageCloudSync() {
   const configured = isCloudSyncConfigured(cloudSyncCfg);
-  const statusLabel = !configured
-    ? '未启用'
-    : (cloudSyncStatus === 'syncing' ? '同步中…'
-      : (cloudSyncStatus === 'offline' ? '当前离线，联网后自动同步'
-        : (cloudSyncStatus === 'error' ? '上次同步失败：' + (cloudSyncError || '请检查配置')
-          : `已连接${cloudSyncCfg.lastSyncAt ? ' · 上次同步 ' + cloudSyncCfg.lastSyncAt : ''}`)));
+  if (!configured) {
+    return `<div class="card">
+      <div class="card-h">
+        <h2>☁️ 家庭云同步</h2>
+        <span class="tag gray">未连接</span>
+      </div>
+      <div class="empty" style="padding:20px 12px 16px">
+        <div class="ei">☁️</div>
+        <p>连接 Supabase 免费云端后，iPad 与家人手机可自动合并作业、积分与朗读录音。</p>
+      </div>
+      <div class="btn-row" style="justify-content:center">
+        <button class="btn btn-pri" data-a="opensynccfgmodal">＋ 配置云同步</button>
+        <button class="btn btn-gho" data-a="pastesyncbundle">📥 粘贴绑定码</button>
+      </div>
+    </div>`;
+  }
+
+  const badgeClass = cloudSyncStatus === 'error'
+    ? 'gray'
+    : (cloudSyncStatus === 'syncing' ? 'b' : (cloudSyncStatus === 'offline' ? 'gray' : 'g'));
+  const statusText = cloudSyncStatus === 'syncing'
+    ? '同步中…'
+    : (cloudSyncStatus === 'offline'
+      ? '离线等待联网'
+      : (cloudSyncStatus === 'error' ? '同步异常' : '已连接'));
+
+  const logsHtml = cloudSyncLogs.length
+    ? cloudSyncLogs.map(log => `<div class="sync-log-row">
+        <div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1">
+          <span>${log.ok ? '✅' : '⚠️'}</span>
+          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:${log.ok ? 'var(--txt)' : '#C62828'}">${esc(log.detail || (log.ok ? '同步完成' : '同步失败'))}</span>
+          ${log.version ? `<span class="tag gray">v${log.version}</span>` : ''}
+        </div>
+        <span style="color:var(--muted);flex-shrink:0">${esc(log.at || '')}</span>
+      </div>`).join('')
+    : '<div class="empty" style="padding:18px"><p>暂无同步记录</p></div>';
+
   return `<div class="card">
     <div class="card-h">
-      <h2>☁️ 家庭云同步（双端互通）</h2>
-      ${configured ? '<button class="btn btn-pri btn-sm" data-a="syncnow">🔄 立即同步</button>' : ''}
+      <div style="display:flex;align-items:center;gap:8px">
+        <h2>☁️ 家庭云同步</h2>
+        <span class="tag ${badgeClass}">${statusText}</span>
+      </div>
+      <button class="btn btn-pri btn-sm" data-a="syncnow">🔄 立即同步</button>
     </div>
-    <div class="warn-box" style="margin-bottom:12px${cloudSyncStatus==='error'?';background:#FFF5F5;border-color:#FECACA;color:#C62828':''}">
-      当前状态：<b>${esc(statusLabel)}</b><br>
-      配置一次后，iPad 与家人手机自动合并作业、习惯、积分流水，并按需下载回听朗读录音；两端可各自保持「家长模式」或「宝贝模式」。
+    ${cloudSyncStatus === 'error' && cloudSyncError ? `<div class="warn-box" style="margin-bottom:12px;background:#FFF5F5;border-color:#FECACA;color:#C62828">${esc(cloudSyncError)}</div>` : ''}
+    <div class="sync-info-list">
+      <div class="sync-info-row">
+        <span class="sync-info-k">云端地址</span>
+        <div class="sync-info-v"><span class="sync-mono">${esc(cloudSyncCfg.url)}</span></div>
+      </div>
+      <div class="sync-info-row">
+        <span class="sync-info-k">Anon Key</span>
+        <div class="sync-info-v">
+          <span class="sync-mono">${esc(maskCloudKey(cloudSyncCfg.anonKey))}</span>
+          <span class="tag gray">已隐藏</span>
+        </div>
+      </div>
+      <div class="sync-info-row">
+        <span class="sync-info-k">家庭口令</span>
+        <div class="sync-info-v">
+          <span class="sync-mono">${syncPassVisible ? esc(cloudSyncCfg.familyKey) : '••••••••'}</span>
+          <button type="button" class="btn btn-gray btn-sm" data-a="togglesyncpass" aria-label="${syncPassVisible ? '隐藏口令' : '显示口令'}">${syncPassVisible ? '🙈' : '👁'}</button>
+          <button type="button" class="btn btn-gho btn-sm" data-a="copyfamilykey">📋 复制</button>
+        </div>
+      </div>
+      <div class="sync-info-row">
+        <span class="sync-info-k">版本与时间</span>
+        <div class="sync-info-v">
+          <span style="font-size:12px;color:var(--sub)">v${cloudSyncCfg.serverVersion || 0}${cloudSyncCfg.lastSyncAt ? ' · 上次 ' + esc(cloudSyncCfg.lastSyncAt) : ''}</span>
+        </div>
+      </div>
     </div>
-    ${configured ? `<div class="btn-row" style="margin-bottom:12px">
-      <button class="btn btn-gho" data-a="copysyncbundle">📋 复制家庭绑定码</button>
-      <button class="btn btn-gho" data-a="pastesyncbundle">📥 粘贴绑定码</button>
-    </div>` : `<div style="margin-bottom:12px">
-      <button class="btn btn-gho btn-sm" data-a="pastesyncbundle">📥 已有家人发来的绑定码？点击粘贴</button>
-    </div>`}
-    <div class="sync-fields">
-      <label for="syncUrlIn">Supabase Project URL</label>
-      <input type="text" id="syncUrlIn" value="${esc(cloudSyncCfg?.url || '')}" placeholder="https://xxxxxxxx.supabase.co">
-      <label for="syncKeyIn">Supabase Anon Key（Publishable Key）</label>
-      <input type="text" id="syncKeyIn" value="${esc(cloudSyncCfg?.anonKey || '')}" placeholder="eyJ... 或 sb_publishable_...">
-      <label for="syncFamilyKeyIn">自定义家庭同步口令（两台设备填一致，建议 8 位以上）</label>
-      <input type="text" id="syncFamilyKeyIn" value="${esc(cloudSyncCfg?.familyKey || '')}" placeholder="例如：chengcheng-home-2026">
+    <div class="sync-actions">
+      <button class="btn btn-gho btn-sm" data-a="copysyncbundle">📋 复制绑定码</button>
+      <button class="btn btn-gho btn-sm" data-a="opensynccfgmodal">✏️ 修改配置</button>
+      <button class="btn btn-gho btn-sm" data-a="pastesyncbundle">📥 粘贴绑定码</button>
+      <button class="btn btn-danger btn-sm" data-a="disablesync">🔌 断开同步</button>
     </div>
-    <div class="btn-row">
-      <button class="btn btn-pri" data-a="savesynccfg">🧪 测试并启用同步</button>
-      ${configured ? '<button class="btn btn-danger" data-a="disablesync">🔌 断开同步</button>' : ''}
+  </div>
+  <div class="card">
+    <div class="card-h">
+      <h2>最近同步记录</h2>
+      <span style="font-size:12px;color:var(--sub)">${cloudSyncLogs.length} 条</span>
     </div>
+    ${logsHtml}
   </div>`;
 }
 
@@ -2184,8 +2308,68 @@ document.addEventListener('click', async e => {
       await runCloudSync(true);
       break;
     }
+    case 'opensynccfgmodal': {
+      if (S.role !== 'parent') break;
+      const isEdit = isCloudSyncConfigured(cloudSyncCfg);
+      openModal(isEdit ? '✏️ 修改云同步配置' : '☁️ 配置家庭云同步', `
+        <div class="sync-fields">
+          <label for="syncUrlIn">Supabase Project URL</label>
+          <input type="text" id="syncUrlIn" value="${esc(cloudSyncCfg?.url || '')}" placeholder="https://xxxxxxxx.supabase.co">
+          <label for="syncKeyIn">Supabase Anon Key（默认隐藏防泄露）</label>
+          <div class="sync-input-wrap">
+            <input type="password" id="syncKeyIn" value="${esc(cloudSyncCfg?.anonKey || '')}" placeholder="eyJ... 或 sb_publishable_...">
+            <button type="button" class="btn btn-gray btn-sm" data-a="togglepwfield" data-v="syncKeyIn" aria-label="显示或隐藏 Anon Key">👁</button>
+          </div>
+          <label for="syncFamilyKeyIn">自定义家庭同步口令（建议 8 位以上）</label>
+          <div class="sync-input-wrap">
+            <input type="password" id="syncFamilyKeyIn" value="${esc(cloudSyncCfg?.familyKey || '')}" placeholder="例如：chengcheng-home-2026">
+            <button type="button" class="btn btn-gray btn-sm" data-a="togglepwfield" data-v="syncFamilyKeyIn" aria-label="显示或隐藏口令">👁</button>
+          </div>
+        </div>
+        <div id="syncCfgErr" class="warn-box" style="display:none;margin-top:10px;background:#FFF5F5;border-color:#FECACA;color:#C62828"></div>
+        <div class="btn-row" style="margin-top:14px">
+          <button class="btn btn-gho" data-a="closemodal">取消</button>
+          <button class="btn btn-pri" data-a="savesynccfg">🧪 测试并保存</button>
+        </div>
+      `);
+      break;
+    }
+    case 'togglepwfield': {
+      const inp = document.getElementById(v);
+      if (!inp) break;
+      const nextShow = inp.type === 'password';
+      inp.type = nextShow ? 'text' : 'password';
+      el.textContent = nextShow ? '🙈' : '👁';
+      break;
+    }
+    case 'togglesyncpass': {
+      if (S.role !== 'parent') break;
+      syncPassVisible = !syncPassVisible;
+      render();
+      break;
+    }
+    case 'copyfamilykey': {
+      if (S.role !== 'parent' || !cloudSyncCfg?.familyKey) break;
+      const ok = await copyPlainText(cloudSyncCfg.familyKey);
+      if (ok) {
+        toast('已复制家庭同步口令');
+      } else {
+        openModal('📋 复制家庭同步口令', `
+          <div class="warn-box" style="margin-bottom:10px">请长按全选下方口令复制：</div>
+          <input type="text" readonly value="${esc(cloudSyncCfg.familyKey)}">
+          <div class="btn-row"><button class="btn btn-pri" data-a="closemodal">知道了</button></div>
+        `);
+      }
+      break;
+    }
     case 'savesynccfg': {
       if (S.role !== 'parent') break;
+      const errBox = $('#syncCfgErr');
+      const showCfgErr = msg => {
+        if (errBox) { errBox.style.display = 'block'; errBox.textContent = msg; }
+        toast(msg);
+      };
+      if (errBox) errBox.style.display = 'none';
       const rawUrl = ($('#syncUrlIn')?.value || '').trim();
       const rawKey = ($('#syncKeyIn')?.value || '').trim();
       const rawFam = ($('#syncFamilyKeyIn')?.value || '').trim();
@@ -2195,14 +2379,14 @@ document.addEventListener('click', async e => {
           const decoded = decodeSyncBundle(/MOTIVSYNC1\s*[:：]/i.test(rawUrl) ? rawUrl : rawKey);
           testCfg = { ...decoded, enabled: true, serverVersion: 0, lastSyncAt: '' };
         } catch (err) {
-          toast(err?.message || '绑定码无效');
+          showCfgErr(err?.message || '绑定码无效');
           break;
         }
       } else {
         const url = rawUrl.replace(/\/+$/, '').replace(/\/rest\/v1$/i, '');
-        if (!/^https?:\/\//i.test(url)) { toast('请输入有效的 Supabase URL'); break; }
-        if (!rawKey) { toast('请输入 Supabase Anon Key'); break; }
-        if (rawFam.length < 6) { toast('家庭同步口令至少需要 6 位字符'); break; }
+        if (!/^https?:\/\//i.test(url)) { showCfgErr('请输入有效的 Supabase URL'); break; }
+        if (!rawKey) { showCfgErr('请输入 Supabase Anon Key'); break; }
+        if (rawFam.length < 6) { showCfgErr('家庭同步口令至少需要 6 位字符'); break; }
         testCfg = { url, anonKey: rawKey, familyKey: rawFam, enabled: true, serverVersion: 0, lastSyncAt: '' };
       }
       toast('正在测试云端连接…');
@@ -2210,25 +2394,20 @@ document.addEventListener('click', async e => {
       if (!check.ok) {
         cloudSyncStatus = 'error';
         cloudSyncError = check.error || '请检查配置与 SQL';
+        showCfgErr('连接失败：' + cloudSyncError);
         render();
-        toast('连接失败：' + cloudSyncError);
         break;
       }
       cloudSyncCfg = saveCloudSyncConfig({ ...testCfg, serverVersion: check.serverVersion || 0 });
       storage?.saveCloudConfig?.(cloudSyncCfg).catch(() => {});
+      closeModal();
       await runCloudSync(true);
       break;
     }
     case 'copysyncbundle': {
       if (!isCloudSyncConfigured(cloudSyncCfg)) break;
       const code = encodeSyncBundle(cloudSyncCfg);
-      let copied = false;
-      try {
-        if (navigator.clipboard?.writeText) {
-          await navigator.clipboard.writeText(code);
-          copied = true;
-        }
-      } catch {}
+      const copied = await copyPlainText(code);
       openModal('📋 家庭绑定码', `
         <div class="warn-box" style="margin-bottom:10px">
           ${copied ? '已复制到剪贴板！发微信给家人，在「设置 → 家庭云同步 → 粘贴绑定码」即可一键绑定。' : '请长按全选下方绑定码复制发给家人：'}
@@ -2286,6 +2465,7 @@ document.addEventListener('click', async e => {
       cloudSyncCfg = null;
       cloudSyncStatus = 'off';
       cloudSyncError = '';
+      syncPassVisible = false;
       render();
       toast('已断开云同步（本机数据已完整保留）');
       break;
