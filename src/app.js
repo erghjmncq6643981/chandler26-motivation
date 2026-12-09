@@ -66,6 +66,7 @@ let cloudSyncStatus = isCloudSyncConfigured(cloudSyncCfg) ? 'idle' : 'off';
 let cloudSyncError = '';
 let syncDebounceTimer = null;
 let syncInFlight = false;
+let activeSyncPromise = null;
 let applyingCloudMerge = false;
 
 const wideViewport = matchMedia('(min-width: 900px)');
@@ -156,42 +157,56 @@ function scheduleCloudSync() {
 }
 
 async function runCloudSync(manual = false) {
-  if (!S || !isCloudSyncConfigured(cloudSyncCfg) || syncInFlight) return;
+  if (!S || !isCloudSyncConfigured(cloudSyncCfg)) return false;
+  if (syncInFlight && activeSyncPromise) {
+    if (!manual) return false;
+    await activeSyncPromise.catch(() => {});
+  }
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     cloudSyncStatus = 'offline';
     if (manual) toast('当前离线，恢复联网后会自动同步');
     render();
-    return;
+    return false;
   }
   syncInFlight = true;
   cloudSyncStatus = 'syncing';
   cloudSyncError = '';
   if (manual) render();
-  try {
-    const res = await performCloudSync({
-      config: cloudSyncCfg,
-      getLocalState: () => S,
-      applyMergedState: async mergedState => {
-        applyingCloudMerge = true;
-        S = mergedState;
-        try { await saveState(); } finally { applyingCloudMerge = false; }
-      },
-      storage
-    });
-    if (res?.config) cloudSyncCfg = res.config;
-    cloudSyncStatus = 'synced';
-    render();
-    if (manual) {
-      toast(res?.uploadedAudioCount ? `云同步完成，已上传 ${res.uploadedAudioCount} 条录音` : '云同步完成');
+  const job = (async () => {
+    try {
+      const res = await performCloudSync({
+        config: cloudSyncCfg,
+        getLocalState: () => S,
+        applyMergedState: async mergedState => {
+          applyingCloudMerge = true;
+          S = mergedState;
+          try { await saveState(); } finally { applyingCloudMerge = false; }
+        },
+        storage
+      });
+      if (res?.config) {
+        cloudSyncCfg = res.config;
+        storage?.saveCloudConfig?.(cloudSyncCfg).catch(() => {});
+      }
+      cloudSyncStatus = 'synced';
+      render();
+      if (manual) {
+        toast(res?.uploadedAudioCount ? `云同步完成，已上传 ${res.uploadedAudioCount} 条录音` : '云同步完成');
+      }
+      return true;
+    } catch (error) {
+      cloudSyncStatus = typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'error';
+      cloudSyncError = error?.message || '同步失败';
+      render();
+      if (manual) toast('同步失败：' + cloudSyncError);
+      return false;
+    } finally {
+      syncInFlight = false;
+      if (activeSyncPromise === job) activeSyncPromise = null;
     }
-  } catch (error) {
-    cloudSyncStatus = typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'error';
-    cloudSyncError = error?.message || '同步失败';
-    render();
-    if (manual) toast('同步失败：' + cloudSyncError);
-  } finally {
-    syncInFlight = false;
-  }
+  })();
+  activeSyncPromise = job;
+  return job;
 }
 
 async function saveParentUpdate(changes, message) {
@@ -573,7 +588,7 @@ function pageCloudSync() {
       <h2>☁️ 家庭云同步（双端互通）</h2>
       ${configured ? '<button class="btn btn-pri btn-sm" data-a="syncnow">🔄 立即同步</button>' : ''}
     </div>
-    <div class="warn-box" style="margin-bottom:12px">
+    <div class="warn-box" style="margin-bottom:12px${cloudSyncStatus==='error'?';background:#FFF5F5;border-color:#FECACA;color:#C62828':''}">
       当前状态：<b>${esc(statusLabel)}</b><br>
       配置一次后，iPad 与家人手机自动合并作业、习惯、积分流水，并按需下载回听朗读录音；两端可各自保持「家长模式」或「宝贝模式」。
     </div>
@@ -1311,6 +1326,13 @@ document.addEventListener('click', async e => {
   }
   if (earlyAction === 'applyswupdate') {
     if (!swController?.supported) { toast('离线单文件模式请直接替换 HTML 文件'); return; }
+    if (activeSyncPromise) {
+      toast('正在等待云同步完成…');
+      await activeSyncPromise.catch(() => {});
+    }
+    if (isCloudSyncConfigured(cloudSyncCfg)) {
+      await storage?.saveCloudConfig?.(cloudSyncCfg).catch(() => {});
+    }
     if (S) {
       snapshots = saveSnapshotEntry(S, snapshots, '应用更新前快照', 'rollback');
       const ok = await saveState();
@@ -2164,20 +2186,36 @@ document.addEventListener('click', async e => {
     }
     case 'savesynccfg': {
       if (S.role !== 'parent') break;
-      const url = ($('#syncUrlIn')?.value || '').trim().replace(/\/+$/, '');
-      const anonKey = ($('#syncKeyIn')?.value || '').trim();
-      const familyKey = ($('#syncFamilyKeyIn')?.value || '').trim();
-      if (!/^https?:\/\//i.test(url)) { toast('请输入有效的 Supabase URL'); break; }
-      if (!anonKey) { toast('请输入 Supabase Anon Key'); break; }
-      if (familyKey.length < 6) { toast('家庭同步口令至少需要 6 位字符'); break; }
+      const rawUrl = ($('#syncUrlIn')?.value || '').trim();
+      const rawKey = ($('#syncKeyIn')?.value || '').trim();
+      const rawFam = ($('#syncFamilyKeyIn')?.value || '').trim();
+      let testCfg = null;
+      if (/MOTIVSYNC1\s*[:：]/i.test(rawUrl) || /MOTIVSYNC1\s*[:：]/i.test(rawKey)) {
+        try {
+          const decoded = decodeSyncBundle(/MOTIVSYNC1\s*[:：]/i.test(rawUrl) ? rawUrl : rawKey);
+          testCfg = { ...decoded, enabled: true, serverVersion: 0, lastSyncAt: '' };
+        } catch (err) {
+          toast(err?.message || '绑定码无效');
+          break;
+        }
+      } else {
+        const url = rawUrl.replace(/\/+$/, '').replace(/\/rest\/v1$/i, '');
+        if (!/^https?:\/\//i.test(url)) { toast('请输入有效的 Supabase URL'); break; }
+        if (!rawKey) { toast('请输入 Supabase Anon Key'); break; }
+        if (rawFam.length < 6) { toast('家庭同步口令至少需要 6 位字符'); break; }
+        testCfg = { url, anonKey: rawKey, familyKey: rawFam, enabled: true, serverVersion: 0, lastSyncAt: '' };
+      }
       toast('正在测试云端连接…');
-      const testCfg = { url, anonKey, familyKey, enabled: true, serverVersion: 0, lastSyncAt: '' };
       const check = await testCloudSyncConnection(testCfg);
       if (!check.ok) {
-        toast('连接失败：' + (check.error || '请检查配置与 SQL'));
+        cloudSyncStatus = 'error';
+        cloudSyncError = check.error || '请检查配置与 SQL';
+        render();
+        toast('连接失败：' + cloudSyncError);
         break;
       }
       cloudSyncCfg = saveCloudSyncConfig({ ...testCfg, serverVersion: check.serverVersion || 0 });
+      storage?.saveCloudConfig?.(cloudSyncCfg).catch(() => {});
       await runCloudSync(true);
       break;
     }
@@ -2205,6 +2243,7 @@ document.addEventListener('click', async e => {
       openModal('📥 粘贴家庭绑定码', `
         <label for="syncBundleIn">粘贴家人发来的绑定码（MOTIVSYNC1:...）</label>
         <textarea id="syncBundleIn" placeholder="MOTIVSYNC1:..."></textarea>
+        <div id="syncBundleErr" class="warn-box" style="display:none;margin-top:10px;background:#FFF5F5;border-color:#FECACA;color:#C62828"></div>
         <div class="btn-row">
           <button class="btn btn-gho" data-a="closemodal">取消</button>
           <button class="btn btn-pri" data-a="applysyncbundle">验证并同步</button>
@@ -2214,21 +2253,28 @@ document.addEventListener('click', async e => {
     }
     case 'applysyncbundle': {
       if (S.role !== 'parent') break;
+      const errBox = $('#syncBundleErr');
+      const showBundleErr = msg => {
+        if (errBox) { errBox.style.display = 'block'; errBox.textContent = msg; }
+        toast(msg);
+      };
+      if (errBox) errBox.style.display = 'none';
       let decoded;
       try {
         decoded = decodeSyncBundle($('#syncBundleIn')?.value || '');
       } catch (err) {
-        toast(err?.message || '绑定码无效');
+        showBundleErr(err?.message || '绑定码无效');
         break;
       }
       toast('正在连接并拉取家庭数据…');
       const testCfg = { ...decoded, enabled: true, serverVersion: 0, lastSyncAt: '' };
       const check = await testCloudSyncConnection(testCfg);
       if (!check.ok) {
-        toast('连接失败：' + (check.error || '请检查网络或配置'));
+        showBundleErr('连接失败：' + (check.error || '请检查网络或配置'));
         break;
       }
       cloudSyncCfg = saveCloudSyncConfig({ ...testCfg, serverVersion: check.serverVersion || 0 });
+      storage?.saveCloudConfig?.(cloudSyncCfg).catch(() => {});
       closeModal();
       await runCloudSync(true);
       break;
@@ -2236,6 +2282,7 @@ document.addEventListener('click', async e => {
     case 'disablesync': {
       if (S.role !== 'parent') break;
       clearCloudSyncConfig();
+      storage?.saveCloudConfig?.(null).catch(() => {});
       cloudSyncCfg = null;
       cloudSyncStatus = 'off';
       cloudSyncError = '';
@@ -2530,6 +2577,15 @@ async function start() {
   let rawRecord = null;
   try {
     storage = await openStorage();
+    if (!isCloudSyncConfigured(cloudSyncCfg)) {
+      const backedCfg = await storage.loadCloudConfig?.().catch(() => null);
+      if (isCloudSyncConfigured(backedCfg)) {
+        cloudSyncCfg = saveCloudSyncConfig(backedCfg);
+        cloudSyncStatus = 'idle';
+      }
+    } else {
+      storage.saveCloudConfig?.(cloudSyncCfg).catch(() => {});
+    }
     migrationBackups = await storage.listMigrationBackups?.().catch(() => []) || [];
     rawRecord = await storage.load();
     let state;
@@ -2561,7 +2617,9 @@ async function start() {
     S = state;
     timerState.seconds = activeChild().focusConfig.minutes * 60;
     render();
-    await saveState();
+    if (rawRecord || !isCloudSyncConfigured(cloudSyncCfg)) {
+      await saveState();
+    }
     if (migratedInfo) {
       toast(`数据已安全升级至 v${migratedInfo.targetVersion}，升级前备份已保留`);
     }
@@ -2571,7 +2629,10 @@ async function start() {
   }
   requestPersistentStorage().catch(error => console.warn('Persistent storage unavailable', error));
   if (isCloudSyncConfigured(cloudSyncCfg)) {
-    runCloudSync(false);
+    const syncedOk = await runCloudSync(false);
+    if (!syncedOk && !rawRecord && S) {
+      await saveState();
+    }
   }
   registerOfflineWorker(() => {
     updateAvailable = true;

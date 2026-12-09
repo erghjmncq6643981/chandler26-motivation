@@ -2,6 +2,7 @@ const appKey = 'chandler26-ipad-motivation-pwa';
 const DB_VERSION = 3;
 const MIGRATION_BACKUP_LIMIT = 20;
 const backupListKey = appKey + ':migration-backups';
+const cloudConfigKey = appKey + ':cloud-config';
 const mediaKeyPrefix = appKey + ':media:';
 
 function blobToDataUrl(blob) {
@@ -50,7 +51,12 @@ export function openStorage() {
         return stored;
       },
       getMediaBlob: async (id) => JSON.parse(localStorage.getItem(mediaKeyPrefix + id) || 'null'),
-      deleteMediaBlob: async (id) => { if (id) localStorage.removeItem(mediaKeyPrefix + id); }
+      deleteMediaBlob: async (id) => { if (id) localStorage.removeItem(mediaKeyPrefix + id); },
+      loadCloudConfig: async () => JSON.parse(localStorage.getItem(cloudConfigKey) || 'null'),
+      saveCloudConfig: async (cfg) => {
+        if (cfg) localStorage.setItem(cloudConfigKey, JSON.stringify(cfg));
+        else localStorage.removeItem(cloudConfigKey);
+      }
     });
   }
 
@@ -144,6 +150,28 @@ export function openStorage() {
           }
           const transaction = db.transaction('mediaBlobs', 'readwrite');
           transaction.objectStore('mediaBlobs').delete(id);
+          transaction.oncomplete = () => resolve();
+          transaction.onabort = () => reject(transaction.error);
+        }),
+        loadCloudConfig: () => new Promise((resolve, reject) => {
+          if (!db.objectStoreNames.contains('workspace')) {
+            resolve(null);
+            return;
+          }
+          const transaction = db.transaction('workspace', 'readonly');
+          const req = transaction.objectStore('workspace').get('cloudSyncConfig');
+          transaction.oncomplete = () => resolve(req.result || null);
+          transaction.onabort = () => reject(transaction.error);
+        }),
+        saveCloudConfig: (cfg) => new Promise((resolve, reject) => {
+          if (!db.objectStoreNames.contains('workspace')) {
+            resolve();
+            return;
+          }
+          const transaction = db.transaction('workspace', 'readwrite');
+          const store = transaction.objectStore('workspace');
+          if (cfg) store.put(cfg, 'cloudSyncConfig');
+          else store.delete('cloudSyncConfig');
           transaction.oncomplete = () => resolve();
           transaction.onabort = () => reject(transaction.error);
         })

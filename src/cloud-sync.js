@@ -15,13 +15,22 @@ function cloudGetDeviceId() {
   return id;
 }
 
+function normalizeSupabaseUrl(rawUrl) {
+  return String(rawUrl || '')
+    .replace(/[\u200B-\u200D\uFEFF\u00A0]/g, '')
+    .trim()
+    .replace(/\/+$/, '')
+    .replace(/\/rest\/v1$/i, '')
+    .replace(/\/+$/, '');
+}
+
 export function loadCloudSyncConfig() {
   try {
     if (typeof localStorage === 'undefined') return null;
     const raw = JSON.parse(localStorage.getItem(CLOUD_SYNC_STORAGE_KEY) || 'null');
     if (!raw || typeof raw !== 'object') return null;
     return {
-      url: String(raw.url || '').trim().replace(/\/+$/, ''),
+      url: normalizeSupabaseUrl(raw.url),
       anonKey: String(raw.anonKey || '').trim(),
       familyKey: String(raw.familyKey || '').trim(),
       enabled: Boolean(raw.enabled),
@@ -36,7 +45,7 @@ export function loadCloudSyncConfig() {
 export function saveCloudSyncConfig(cfg) {
   if (typeof localStorage === 'undefined') return cfg;
   const clean = {
-    url: String(cfg?.url || '').trim().replace(/\/+$/, ''),
+    url: normalizeSupabaseUrl(cfg?.url),
     anonKey: String(cfg?.anonKey || '').trim(),
     familyKey: String(cfg?.familyKey || '').trim(),
     enabled: Boolean(cfg?.enabled),
@@ -57,7 +66,7 @@ export function isCloudSyncConfigured(cfg) {
 
 export function encodeSyncBundle(cfg) {
   const payload = JSON.stringify({
-    url: String(cfg?.url || '').trim().replace(/\/+$/, ''),
+    url: normalizeSupabaseUrl(cfg?.url),
     anonKey: String(cfg?.anonKey || '').trim(),
     familyKey: String(cfg?.familyKey || '').trim()
   });
@@ -67,20 +76,51 @@ export function encodeSyncBundle(cfg) {
   return 'MOTIVSYNC1:' + btoa(binary);
 }
 
-export function decodeSyncBundle(rawText) {
-  const txt = String(rawText || '').trim();
-  if (!txt.startsWith('MOTIVSYNC1:')) throw new Error('绑定码格式无效');
-  const binary = atob(txt.slice('MOTIVSYNC1:'.length));
+function tryDecodeBase64Json(b64Token) {
+  let b64 = String(b64Token || '').replace(/-/g, '+').replace(/_/g, '/').replace(/\s+/g, '');
+  if (!b64) return null;
+  const rem = b64.length % 4;
+  if (rem === 2) b64 += '==';
+  else if (rem === 3) b64 += '=';
+  else if (rem === 1) return null;
+  const binary = atob(b64);
   const bytes = Uint8Array.from(binary, c => c.charCodeAt(0));
-  const parsed = JSON.parse(new TextDecoder().decode(bytes));
-  if (!parsed || !/^https?:\/\//i.test(parsed.url) || !parsed.anonKey || !parsed.familyKey) {
+  return JSON.parse(new TextDecoder().decode(bytes));
+}
+
+export function decodeSyncBundle(rawText) {
+  const txt = String(rawText || '').replace(/[\u200B-\u200D\uFEFF\u00A0]/g, '').trim();
+  if (!txt) throw new Error('请先粘贴绑定码');
+  let parsed = null;
+  const match = txt.match(/MOTIVSYNC1\s*[:：]\s*([A-Za-z0-9+/=_\-\s]+)/i);
+  if (match) {
+    const tokens = match[1].trim().split(/\s+/).filter(Boolean);
+    for (let end = 1; end <= tokens.length; end++) {
+      try {
+        const candidate = tryDecodeBase64Json(tokens.slice(0, end).join(''));
+        if (candidate && typeof candidate === 'object') {
+          parsed = candidate;
+          break;
+        }
+      } catch {}
+    }
+    if (!parsed) throw new Error('绑定码内容不完整或已损坏，请重新整段复制');
+  } else if (txt.startsWith('{')) {
+    try {
+      parsed = JSON.parse(txt);
+    } catch {
+      throw new Error('绑定码 JSON 格式无效');
+    }
+  } else {
+    throw new Error('绑定码格式无效（应包含 MOTIVSYNC1:）');
+  }
+  const url = normalizeSupabaseUrl(parsed.url);
+  const anonKey = String(parsed.anonKey || '').trim();
+  const familyKey = String(parsed.familyKey || '').trim();
+  if (!/^https?:\/\//i.test(url) || !anonKey || !familyKey) {
     throw new Error('绑定码缺少必要配置字段');
   }
-  return {
-    url: parsed.url.trim().replace(/\/+$/, ''),
-    anonKey: parsed.anonKey.trim(),
-    familyKey: parsed.familyKey.trim()
-  };
+  return { url, anonKey, familyKey };
 }
 
 async function cloudFamilyFolder(familyKey) {
@@ -95,11 +135,11 @@ async function cloudFamilyFolder(familyKey) {
 }
 
 function cloudHeaders(cfg, extra = {}) {
-  return {
-    apikey: cfg.anonKey,
-    Authorization: 'Bearer ' + cfg.anonKey,
-    ...extra
-  };
+  const key = String(cfg?.anonKey || '').trim();
+  const base = key.startsWith('sb_publishable_')
+    ? { apikey: key }
+    : { apikey: key, Authorization: 'Bearer ' + key };
+  return { ...base, ...extra };
 }
 
 async function cloudRpc(cfg, fnName, params) {
