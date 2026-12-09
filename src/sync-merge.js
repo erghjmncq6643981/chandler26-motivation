@@ -99,23 +99,49 @@ function syncMergeTask(a, b) {
 
   const recordingTombstones = syncMergeTombstones(a.recordingTombstones, b.recordingTombstones);
   const recDates = new Set([...Object.keys(a.recordings || {}), ...Object.keys(b.recordings || {})]);
+  const toRecArray = val => (Array.isArray(val) ? val : (val && typeof val === 'object' && val.blobId ? [val] : []));
   const recordings = {};
   for (const ds of recDates) {
-    const deletedAt = Number(recordingTombstones[ds]) || 0;
+    const dateDeletedAt = Number(recordingTombstones[ds]) || 0;
     const ra = a.recordings?.[ds];
     const rb = b.recordings?.[ds];
-    const pick = [ra, rb]
-      .filter(Boolean)
-      .sort((x, y) => {
-        const diff = (Number(y.createdAt) || 0) - (Number(x.createdAt) || 0);
-        return diff !== 0 ? diff : String(y.recordedAt || '').localeCompare(String(x.recordedAt || ''));
-      })[0];
-    if (!pick) continue;
-    const recTime = pick.createdAt ? Number(pick.createdAt) : 0;
-    if (deletedAt > 0 && recTime > 0 && deletedAt >= recTime) continue;
-    if (deletedAt > 0 && !recTime && !(ra && rb)) continue;
-    const remotePath = (ra?.blobId === pick.blobId && ra?.remotePath) || (rb?.blobId === pick.blobId && rb?.remotePath) || pick.remotePath || '';
-    recordings[ds] = remotePath ? { ...pick, remotePath } : { ...pick };
+    const listA = toRecArray(ra);
+    const listB = toRecArray(rb);
+    const idsA = new Set(listA.map(item => item?.blobId).filter(Boolean));
+    const idsB = new Set(listB.map(item => item?.blobId).filter(Boolean));
+    const byBlob = new Map();
+    for (const item of [...listA, ...listB]) {
+      if (!item || !item.blobId) continue;
+      const prev = byBlob.get(item.blobId);
+      if (!prev) {
+        byBlob.set(item.blobId, { ...item });
+        continue;
+      }
+      const nextTime = Number(item.createdAt) || 0;
+      const prevTime = Number(prev.createdAt) || 0;
+      const winner = nextTime >= prevTime ? item : prev;
+      const remotePath = item.remotePath || prev.remotePath || '';
+      byBlob.set(item.blobId, remotePath ? { ...winner, remotePath } : { ...winner });
+    }
+    const mergedList = [];
+    for (const rec of byBlob.values()) {
+      const recTime = rec.createdAt ? Number(rec.createdAt) : 0;
+      const clipDeletedAt = Number(recordingTombstones[rec.blobId]) || 0;
+      if (clipDeletedAt > 0 && (!recTime || clipDeletedAt >= recTime)) continue;
+      if (dateDeletedAt > 0 && recTime > 0 && dateDeletedAt >= recTime) continue;
+      if (dateDeletedAt > 0 && !recTime && !(idsA.has(rec.blobId) && idsB.has(rec.blobId))) continue;
+      mergedList.push(rec);
+    }
+    if (!mergedList.length) continue;
+    mergedList.sort((x, y) => {
+      const diff = (Number(x.createdAt) || 0) - (Number(y.createdAt) || 0);
+      return diff !== 0 ? diff : String(x.recordedAt || '').localeCompare(String(y.recordedAt || ''));
+    });
+    if (mergedList.length > 1 || Array.isArray(ra) || Array.isArray(rb)) {
+      recordings[ds] = mergedList;
+    } else {
+      recordings[ds] = mergedList[0];
+    }
   }
 
   return {

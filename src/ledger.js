@@ -123,27 +123,84 @@ export function isReadingTask(task) {
   return isReadingText((task?.title || '') + ' ' + (task?.detail || ''));
 }
 
+function normalizeRecordingList(raw) {
+  if (Array.isArray(raw)) return raw.filter(item => item && typeof item === 'object' && item.blobId);
+  if (raw && typeof raw === 'object' && raw.blobId) return [raw];
+  return [];
+}
+
+export function getTaskRecordings(task, dateStr) {
+  return normalizeRecordingList(task?.recordings?.[dateStr]);
+}
+
+export function getAllTaskRecordings(task) {
+  const list = [];
+  for (const val of Object.values(task?.recordings || {})) {
+    list.push(...normalizeRecordingList(val));
+  }
+  return list;
+}
+
 export function getTaskRecording(task, dateStr) {
-  return task?.recordings?.[dateStr] || null;
+  const list = getTaskRecordings(task, dateStr);
+  return list[list.length - 1] || null;
+}
+
+export function addTaskRecording(task, dateStr, meta) {
+  task.recordings ??= {};
+  const list = normalizeRecordingList(task.recordings[dateStr]).map(item => ({ ...item }));
+  const idx = list.findIndex(item => item.blobId === meta.blobId);
+  if (idx >= 0) list[idx] = { ...meta };
+  else list.push({ ...meta });
+  task.recordings[dateStr] = list;
+  if (task.recordingTombstones) {
+    delete task.recordingTombstones[dateStr];
+    if (meta?.blobId) delete task.recordingTombstones[meta.blobId];
+  }
+  task.updatedAt = Date.now();
+  return list;
+}
+
+export function removeTaskRecording(task, dateStr, blobId) {
+  const list = normalizeRecordingList(task?.recordings?.[dateStr]);
+  const target = list.find(item => item.blobId === blobId) || null;
+  if (!target) return null;
+  const remaining = list.filter(item => item.blobId !== blobId);
+  if (remaining.length) task.recordings[dateStr] = remaining;
+  else if (task.recordings) delete task.recordings[dateStr];
+  const recAt = Number(target.createdAt) || 0;
+  task.recordingTombstones ??= {};
+  task.recordingTombstones[blobId] = Math.max(Date.now(), recAt + 1);
+  task.updatedAt = Math.max(Date.now(), recAt + 1);
+  return target;
 }
 
 export function setTaskRecording(task, dateStr, meta) {
   task.recordings ??= {};
-  const previousId = task.recordings[dateStr]?.blobId || '';
+  const prev = getTaskRecording(task, dateStr);
+  const previousId = prev?.blobId || '';
   task.recordings[dateStr] = meta;
-  if (task.recordingTombstones) delete task.recordingTombstones[dateStr];
+  if (task.recordingTombstones) {
+    delete task.recordingTombstones[dateStr];
+    if (meta?.blobId) delete task.recordingTombstones[meta.blobId];
+  }
   task.updatedAt = Date.now();
   return previousId;
 }
 
 export function clearTaskRecording(task, dateStr) {
-  const prevRec = task?.recordings?.[dateStr];
-  const previousId = prevRec?.blobId || '';
-  const prevAt = Number(prevRec?.createdAt) || 0;
+  const list = getTaskRecordings(task, dateStr);
+  const last = list[list.length - 1] || null;
+  const previousId = last?.blobId || '';
+  const maxAt = list.reduce((mx, item) => Math.max(mx, Number(item?.createdAt) || 0), 0);
   if (task?.recordings) delete task.recordings[dateStr];
+  const stamp = Math.max(Date.now(), maxAt + 1);
   task.recordingTombstones ??= {};
-  task.recordingTombstones[dateStr] = Math.max(Date.now(), prevAt + 1);
-  task.updatedAt = Math.max(Date.now(), prevAt + 1);
+  task.recordingTombstones[dateStr] = stamp;
+  for (const item of list) {
+    if (item?.blobId) task.recordingTombstones[item.blobId] = stamp;
+  }
+  task.updatedAt = stamp;
   return previousId;
 }
 

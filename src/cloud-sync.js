@@ -1,4 +1,5 @@
 import { readBackupStateWithMeta } from "./model.js";
+import { getAllTaskRecordings } from "./ledger.js";
 import { extractSyncPayload, mergeFamilyStates } from "./sync-merge.js";
 
 const CLOUD_SYNC_STORAGE_KEY = 'chandler26-ipad-motivation-pwa:cloud-sync-v1';
@@ -164,7 +165,7 @@ async function syncPendingAudioUploads(cfg, state, storage) {
   if (!storage?.getMediaBlob) return uploadedCount;
   for (const child of state.children || []) {
     for (const task of child.tasks || []) {
-      for (const rec of Object.values(task.recordings || {})) {
+      for (const rec of getAllTaskRecordings(task)) {
         if (!rec || !rec.blobId || rec.remotePath) continue;
         const media = await storage.getMediaBlob(rec.blobId).catch(() => null);
         if (media?.blob instanceof Blob) {

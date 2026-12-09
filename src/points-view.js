@@ -1,5 +1,5 @@
 import { esc, subjTagClass, todayStr } from "./shared.js";
-import { firstTaskDate, formatRecordDuration, getNetEarnedPoints, getNetSpentPoints, getTaskAwardedPoints, getTaskDuration, getTaskRecording, getTaskStatus, getTodayEarnedPoints, taskOccursOn, tasksForDate } from "./ledger.js";
+import { firstTaskDate, formatRecordDuration, getNetEarnedPoints, getNetSpentPoints, getTaskAwardedPoints, getTaskDuration, getTaskRecordings, getTaskStatus, getTodayEarnedPoints, taskOccursOn, tasksForDate } from "./ledger.js";
 
 export function pagePoints(child, state){
   const isParent = state.role === 'parent';
@@ -78,8 +78,12 @@ export function pagePoints(child, state){
             const completed = getTaskStatus(t, d) === 'done';
             const points = completed ? getTaskAwardedPoints(t, d) : t.points;
             const dur = getTaskDuration(t, d);
-            const rec = getTaskRecording(t, d);
-            return `<div style="padding:8px 10px;background:#FAFAFC;border-radius:10px;margin-bottom:6px;display:flex;align-items:center;gap:8px;font-size:13px"><span>${completed?'✅':'⏳'}</span><span class="tag ${subjTagClass(t.subject)}">${esc(t.subject)}</span><span style="flex:1;overflow-wrap:anywhere">${esc(t.title)}</span>${rec?`<button class="rec-btn has-rec" data-a="openrecordmodal" data-v="${esc(t.id)}" data-date="${esc(d)}">🎧 ${formatRecordDuration(rec.durationSec)}</button>`:''}${dur?`<span class="tag gray">⏱ ${dur}分钟</span>`:''}<span style="color:var(--sub);font-size:11px">+${points}</span></div>`;
+            const recs = getTaskRecordings(t, d);
+            const totalRecSec = recs.reduce((sum, item) => sum + (Number(item.durationSec) || 0), 0);
+            const recBadge = recs.length
+              ? `<button class="rec-btn has-rec" data-a="openrecordmodal" data-v="${esc(t.id)}" data-date="${esc(d)}">🎧 ${recs.length > 1 ? `${recs.length}段 ` : ''}${formatRecordDuration(totalRecSec)}</button>`
+              : '';
+            return `<div style="padding:8px 10px;background:#FAFAFC;border-radius:10px;margin-bottom:6px;display:flex;align-items:center;gap:8px;font-size:13px"><span>${completed?'✅':'⏳'}</span><span class="tag ${subjTagClass(t.subject)}">${esc(t.subject)}</span><span style="flex:1;overflow-wrap:anywhere">${esc(t.title)}</span>${recBadge}${dur?`<span class="tag gray">⏱ ${dur}分钟</span>`:''}<span style="color:var(--sub);font-size:11px">+${points}</span></div>`;
           }).join('')}
         </div>`;
       }).join('') : '<div class="empty"><p>没有匹配记录</p></div>'}

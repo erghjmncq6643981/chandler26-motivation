@@ -1,6 +1,6 @@
 import { $, esc, nowStamp, pad, subjTagClass, todayStr, toast, uid } from "./shared.js";
 import { SAMPLE_CN, SAMPLE_EN, SAMPLE_MATH, guessSubjectByText, parseHomeworkText } from "./homework-parser.js";
-import { canChildCompleteOnDate, clearTaskRecording, completeTask, firstTaskDate, formatRecordDuration, formatTaskScheduleLabel, getTaskAwardedPoints, getTaskDuration, getTaskRecording, getTaskStatus, getTodayEarnedPoints, HOMEWORK_FREQUENCIES, isReadingTask, isReadingText, recordPointMutation, recordTaskDuration, setTaskRecording, tasksForDate, uncompleteTask, updateTaskPoints, updateTaskSchedule, WEEKDAY_LABELS } from "./ledger.js";
+import { addTaskRecording, canChildCompleteOnDate, clearTaskRecording, completeTask, firstTaskDate, formatRecordDuration, formatTaskScheduleLabel, getAllTaskRecordings, getTaskAwardedPoints, getTaskDuration, getTaskRecordings, getTaskStatus, getTodayEarnedPoints, HOMEWORK_FREQUENCIES, isReadingTask, isReadingText, recordPointMutation, recordTaskDuration, removeTaskRecording, tasksForDate, uncompleteTask, updateTaskPoints, updateTaskSchedule, WEEKDAY_LABELS } from "./ledger.js";
 import { applyDailyPetDecay, awardPetFocusBonus, canAffordPetAction, claimDailyWish, pagePets, performFreePoke, performPetAction, PET_WARDROBE, playPetSound, renderFocusPetCompanion, renderPetSVG, spawnScrubBubble, startPetAdoption, tapHatchEgg, triggerPetAnimation } from "./pets.js";
 import { CURRENT_SCHEMA_VERSION, isParentPin, makeDefaultState, makeInitialChild, makeParentAccount, readBackupState, readBackupStateWithMeta, readChildPreferences, SCHOOL_GRADES, schoolGradeValue } from "./model.js";
 import { pagePoints } from "./points-view.js";
@@ -340,8 +340,12 @@ function taskListHTML(child, list, dateStr, options = {}){
 
     const openDetail = !!expandedDetails[t.id];
     const hasDetail = !!(t.detail && t.detail.trim());
-    const rec = getTaskRecording(t, dateStr);
-    const showRec = Boolean(rec) || isReadingTask(t);
+    const recs = getTaskRecordings(t, dateStr);
+    const totalRecSec = recs.reduce((sum, item) => sum + (Number(item.durationSec) || 0), 0);
+    const recLabel = recs.length > 1
+      ? `🎧 听录音 (${recs.length}段 · ${formatRecordDuration(totalRecSec)})`
+      : (recs.length === 1 ? `🎧 听录音 ${formatRecordDuration(recs[0].durationSec)}` : '🎙️ 录音');
+    const showRec = recs.length > 0 || isReadingTask(t);
     const canUncomplete = isDone && (isParent || mayComplete);
     return `<div class="task-item">
       <div class="task-row">
@@ -359,7 +363,7 @@ function taskListHTML(child, list, dateStr, options = {}){
             ${t.repeat && (t.endDate !== t.date || t.frequency !== 'daily')
               ? `<button class="tag b task-frequency" data-a="taskscheduleinfo" data-v="${t.id}" aria-label="查看作业排期">${esc(formatTaskScheduleLabel(t))}</button>` : ''}
             ${t.read?`<button class="read-btn" data-a="readtask" data-v="${t.id}">📖 读题</button>`:''}
-            ${showRec?`<button class="rec-btn ${rec?'has-rec':''}" data-a="openrecordmodal" data-v="${esc(t.id)}" data-date="${esc(dateStr)}">${rec?`🎧 听录音 ${formatRecordDuration(rec.durationSec)}`:'🎙️ 录音'}</button>`:''}
+            ${showRec?`<button class="rec-btn ${recs.length?'has-rec':''}" data-a="openrecordmodal" data-v="${esc(t.id)}" data-date="${esc(dateStr)}">${recLabel}</button>`:''}
             ${hasDetail?`<button class="detail-btn" data-a="toggledetail" data-v="${t.id}">${openDetail?'收起详情 ⌃':'展开详情 ⌄'}</button>`:''}
           </div>
         </div>
@@ -721,13 +725,11 @@ function render(){
 
 /* ===== 弹窗：选择/编辑宝贝（支持上传头像） ===== */
 let activeRecState = null;
-let activeAudioUrl = '';
+let activeAudioUrls = [];
 
 function revokeActiveAudioUrl() {
-  if (activeAudioUrl) {
-    URL.revokeObjectURL(activeAudioUrl);
-    activeAudioUrl = '';
-  }
+  for (const url of activeAudioUrls) URL.revokeObjectURL(url);
+  activeAudioUrls = [];
 }
 
 function cancelActiveRecording() {
@@ -754,48 +756,60 @@ function pickSupportedAudioMime() {
 async function openRecordModal(child, task, dateStr) {
   cancelActiveRecording();
   revokeActiveAudioUrl();
-  const rec = getTaskRecording(task, dateStr);
-  let audioSrc = '';
-  if (rec?.blobId && storage?.getMediaBlob) {
-    let media = await storage.getMediaBlob(rec.blobId).catch(() => null);
-    if (!media && rec.remotePath && isCloudSyncConfigured(cloudSyncCfg)) {
-      try {
-        toast('正在从云端加载录音…');
-        const cloudBlob = await downloadRecordingFromCloud(cloudSyncCfg, rec.remotePath);
-        media = await storage.saveMediaBlob({
-          id: rec.blobId,
-          blob: cloudBlob,
-          mimeType: rec.mimeType || cloudBlob.type || 'audio/mp4',
-          durationSec: rec.durationSec || 0,
-          createdAt: rec.recordedAt || ''
-        });
-      } catch {}
+  const recs = getTaskRecordings(task, dateStr);
+  const clipViews = [];
+  let notifiedCloudPull = false;
+  for (const rec of recs) {
+    let audioSrc = '';
+    if (rec?.blobId && storage?.getMediaBlob) {
+      let media = await storage.getMediaBlob(rec.blobId).catch(() => null);
+      if (!media && rec.remotePath && isCloudSyncConfigured(cloudSyncCfg)) {
+        try {
+          if (!notifiedCloudPull) { toast('正在从云端加载录音…'); notifiedCloudPull = true; }
+          const cloudBlob = await downloadRecordingFromCloud(cloudSyncCfg, rec.remotePath);
+          media = await storage.saveMediaBlob({
+            id: rec.blobId,
+            blob: cloudBlob,
+            mimeType: rec.mimeType || cloudBlob.type || 'audio/mp4',
+            durationSec: rec.durationSec || 0,
+            createdAt: rec.recordedAt || ''
+          });
+        } catch {}
+      }
+      if (media?.blob instanceof Blob) {
+        const objUrl = URL.createObjectURL(media.blob);
+        activeAudioUrls.push(objUrl);
+        audioSrc = objUrl;
+      } else if (media?.dataUrl) {
+        audioSrc = media.dataUrl;
+      }
     }
-    if (media?.blob instanceof Blob) {
-      activeAudioUrl = URL.createObjectURL(media.blob);
-      audioSrc = activeAudioUrl;
-    } else if (media?.dataUrl) {
-      audioSrc = media.dataUrl;
-    }
+    clipViews.push({ rec, audioSrc });
   }
   const canCheckIn = S.role === 'child' && dateStr === S.date && getTaskStatus(task, dateStr) !== 'done' && canChildCompleteOnDate(child, dateStr);
-  openModal('🎙️ 朗读录音', `
+  const clipsHtml = clipViews.length
+    ? `<div class="rec-clip-list">${clipViews.map(({ rec, audioSrc }, i) => `<div class="rec-audio-box">
+        <div class="rec-clip-head">
+          <span><b style="color:var(--txt)">第 ${i + 1} 段</b> · ${esc(rec.recordedAt || '')} · ${formatRecordDuration(rec.durationSec)}</span>
+          <button class="btn btn-gray btn-sm" data-a="deleterecording" data-v="${esc(task.id)}" data-date="${esc(dateStr)}" data-blob="${esc(rec.blobId)}">🗑 删除</button>
+        </div>
+        ${audioSrc
+          ? `<audio controls playsinline preload="metadata" src="${esc(audioSrc)}"></audio>`
+          : `<div class="warn-box">本机暂无此段录音文件（可等待同步或重新录制）</div>`}
+      </div>`).join('')}</div>`
+    : '<div style="font-size:13px;color:var(--sub);margin:12px 0">支持同一任务录制多段朗读音频，家长可逐段回听确认。</div>';
+  openModal(`🎙️ 朗读录音${clipViews.length ? `（${clipViews.length}段）` : ''}`, `
     <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">
       <span class="tag ${subjTagClass(task.subject)}">${esc(task.subject)}</span>
       <span style="font-size:12px;color:var(--sub)">${esc(dateStr)}</span>
     </div>
     <div style="font-size:15px;font-weight:800;overflow-wrap:anywhere">${esc(task.title)}</div>
-    ${rec ? `<div class="rec-audio-box">
-      ${audioSrc
-        ? `<audio controls playsinline preload="metadata" src="${esc(audioSrc)}"></audio>`
-        : `<div class="warn-box">本机暂无此录音音频文件（可重新录制）</div>`}
-      <div style="font-size:11px;color:var(--sub);margin-top:8px">录制于 ${esc(rec.recordedAt || '')} · 时长 ${formatRecordDuration(rec.durationSec)}</div>
-    </div>` : '<div style="font-size:13px;color:var(--sub);margin:12px 0">录制朗读音频保存在本机，家长可直接回听确认。</div>'}
+    ${clipsHtml}
     <div id="recStatusBox">
       <div class="btn-row" style="margin-top:12px">
-        <button class="btn btn-pri" data-a="startrecording" data-v="${esc(task.id)}" data-date="${esc(dateStr)}">🎙️ ${rec ? '重新录音' : '开始录音'}</button>
-        ${rec ? `<button class="btn btn-gray" data-a="deleterecording" data-v="${esc(task.id)}" data-date="${esc(dateStr)}">🗑 删除录音</button>` : ''}
-        ${rec && canCheckIn ? `<button class="btn btn-green" data-a="completefromrec" data-v="${esc(task.id)}">✅ 打卡完成</button>` : ''}
+        <button class="btn btn-pri" data-a="startrecording" data-v="${esc(task.id)}" data-date="${esc(dateStr)}">🎙️ ${clipViews.length ? '继续录一段' : '开始录音'}</button>
+        ${clipViews.length > 1 ? `<button class="btn btn-gray" data-a="deleterecording" data-v="${esc(task.id)}" data-date="${esc(dateStr)}">🗑 清空全部</button>` : ''}
+        ${clipViews.length && canCheckIn ? `<button class="btn btn-green" data-a="completefromrec" data-v="${esc(task.id)}">✅ 打卡完成</button>` : ''}
       </div>
     </div>
   `);
@@ -1432,7 +1446,7 @@ document.addEventListener('click', async e => {
       if(S.role !== 'parent') break;
       const victim = child.tasks.find(x => x.id === v);
       if (victim?.recordings) {
-        for (const rec of Object.values(victim.recordings)) {
+        for (const rec of getAllTaskRecordings(victim)) {
           if (rec?.blobId && storage?.deleteMediaBlob) storage.deleteMediaBlob(rec.blobId).catch(() => {});
           if (rec?.remotePath && isCloudSyncConfigured(cloudSyncCfg)) deleteRecordingFromCloud(cloudSyncCfg, rec.remotePath).catch(() => {});
         }
@@ -1515,6 +1529,10 @@ document.addEventListener('click', async e => {
       const task = child.tasks.find(item => item.id === v);
       const dateStr = el.dataset.date || S.date;
       if (!task) break;
+      if (getTaskRecordings(task, dateStr).length >= 10) {
+        toast('单个任务当天最多保留 10 段录音，可先删除旧录音');
+        break;
+      }
       if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
         toast('当前环境不支持麦克风录音，请使用 HTTPS 或本机地址并允许麦克风权限');
         break;
@@ -1595,26 +1613,34 @@ document.addEventListener('click', async e => {
         toast('保存录音失败，请重试');
         break;
       }
-      const oldBlobId = setTaskRecording(task, st.dateStr, { blobId, durationSec, mimeType: actualMime, recordedAt: createdAt, createdAt: Date.now() });
-      if (oldBlobId && storage?.deleteMediaBlob) storage.deleteMediaBlob(oldBlobId).catch(() => {});
+      const list = addTaskRecording(task, st.dateStr, { blobId, durationSec, mimeType: actualMime, recordedAt: createdAt, createdAt: Date.now() });
       await saveState();
       render();
       await openRecordModal(child, task, st.dateStr);
-      toast('录音已保存');
+      toast(`已保存第 ${list.length} 段录音`);
       break;
     }
     case 'deleterecording': {
       const task = child.tasks.find(item => item.id === v);
       const dateStr = el.dataset.date || S.date;
       if (!task) break;
-      const oldRec = getTaskRecording(task, dateStr);
-      const oldBlobId = clearTaskRecording(task, dateStr);
-      if (oldBlobId && storage?.deleteMediaBlob) storage.deleteMediaBlob(oldBlobId).catch(() => {});
-      if (oldRec?.remotePath && isCloudSyncConfigured(cloudSyncCfg)) deleteRecordingFromCloud(cloudSyncCfg, oldRec.remotePath).catch(() => {});
+      const blobId = el.dataset.blob || '';
+      if (blobId) {
+        const removed = removeTaskRecording(task, dateStr, blobId);
+        if (removed?.blobId && storage?.deleteMediaBlob) storage.deleteMediaBlob(removed.blobId).catch(() => {});
+        if (removed?.remotePath && isCloudSyncConfigured(cloudSyncCfg)) deleteRecordingFromCloud(cloudSyncCfg, removed.remotePath).catch(() => {});
+      } else {
+        const allOld = getTaskRecordings(task, dateStr);
+        clearTaskRecording(task, dateStr);
+        for (const oldRec of allOld) {
+          if (oldRec?.blobId && storage?.deleteMediaBlob) storage.deleteMediaBlob(oldRec.blobId).catch(() => {});
+          if (oldRec?.remotePath && isCloudSyncConfigured(cloudSyncCfg)) deleteRecordingFromCloud(cloudSyncCfg, oldRec.remotePath).catch(() => {});
+        }
+      }
       await saveState();
       render();
       await openRecordModal(child, task, dateStr);
-      toast('录音已删除');
+      toast(blobId ? '该段录音已删除' : '当天全部录音已删除');
       break;
     }
     case 'completefromrec': {
