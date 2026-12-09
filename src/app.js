@@ -648,15 +648,28 @@ function pageSettings(){
 /* ===== 主渲染 ===== */
 const TAB_TITLES = { home:'作业小达人', habit:'习惯打卡', focus:'专注番茄钟', points:'积分中心', pets:'宠物陪学', settings:'设置' };
 
+const NAV_ICON_PATHS = {
+  home: '<rect class="ico-fill" x="4" y="3.5" width="16" height="17" rx="3"/><path d="M8.5 9h7M8.5 13h7M8.5 17h4.5"/>',
+  habit: '<rect class="ico-fill" x="4" y="4" width="16" height="16" rx="4.5"/><path d="M8.5 12.2l2.4 2.4 4.8-5"/>',
+  focus: '<circle class="ico-fill" cx="12" cy="13" r="7.5"/><path d="M9.5 3h5M12 3v2.5M12 10v3.2l2.2 1.4"/>',
+  points: '<path class="ico-fill" d="M7.5 4.5h9v5.2a4.5 4.5 0 0 1-9 0V4.5Z"/><path d="M7.5 6.5H5a2 2 0 0 0 0 4h2.5M16.5 6.5H19a2 2 0 0 1 0 4h-2.5M12 14.2v4.3M8.5 19.5h7"/>',
+  pets: '<path class="ico-fill" d="M12 12.5c-2.6 0-4.6 2-4.6 4.2 0 1.4 1.1 2.3 2.5 2.3.8 0 1.4-.3 2.1-.3s1.3.3 2.1.3c1.4 0 2.5-.9 2.5-2.3 0-2.2-2-4.2-4.6-4.2Z"/><circle class="ico-fill" cx="6.5" cy="10.2" r="1.7"/><circle class="ico-fill" cx="10" cy="7.2" r="1.7"/><circle class="ico-fill" cx="14" cy="7.2" r="1.7"/><circle class="ico-fill" cx="17.5" cy="10.2" r="1.7"/>',
+  settings: '<path class="ico-fill" d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/><circle cx="12" cy="12" r="3"/>'
+};
+
+function navIcon(key) {
+  return `<svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${NAV_ICON_PATHS[key] || ''}</svg>`;
+}
+
 function render(){
   const child = activeChild();
   const isP = S.role === 'parent';
   const coreNav = [
-    { k:'home', ic:'📝', n:'作业' },
-    { k:'habit', ic:'✅', n:'习惯' },
-    { k:'focus', ic:'🍅', n:'专注' },
-    { k:'points', ic:'🏆', n:'积分' },
-    { k:'pets', ic:'🐾', n:'宠物' }
+    { k:'home', ic: navIcon('home'), n:'作业' },
+    { k:'habit', ic: navIcon('habit'), n:'习惯' },
+    { k:'focus', ic: navIcon('focus'), n:'专注' },
+    { k:'points', ic: navIcon('points'), n:'积分' },
+    { k:'pets', ic: navIcon('pets'), n:'宠物' }
   ];
 
   $('#sidebar').innerHTML = `
@@ -678,7 +691,7 @@ function render(){
       ${coreNav.map(x=>`<button class="nav-item ${S.tab===x.k?'on':''}" data-a="gotab" data-v="${x.k}"><span class="ni">${x.ic}</span><span>${x.n}</span></button>`).join('')}
     </div>
     <div class="side-bottom">
-      <button class="nav-item ${S.tab==='settings'?'on':''}" data-a="gotab" data-v="settings"><span class="ni">⚙️</span><span>设置</span></button>
+      <button class="nav-item ${S.tab==='settings'?'on':''}" data-a="gotab" data-v="settings"><span class="ni">${navIcon('settings')}</span><span>设置</span></button>
       ${isCloudSyncConfigured(cloudSyncCfg)
         ? `<button type="button" class="offline-chip offline-chip-btn ${cloudSyncStatus==='error'?'is-err':(cloudSyncStatus==='syncing'?'is-busy':'')}" data-a="syncnow" title="点击立即同步"><span class="offline-dot"></span><span>${cloudSyncStatus==='syncing'?'☁️ 同步中…':(cloudSyncStatus==='offline'?'☁️ 离线待同步':(cloudSyncStatus==='error'?'☁️ 同步异常（点重试）':`☁️ 云同步${cloudSyncCfg.lastSyncAt?' · '+cloudSyncCfg.lastSyncAt:''}`))}</span></button>`
         : '<div class="offline-chip"><span class="offline-dot"></span><span>本地离线 · 数据存本机</span></div>'}
@@ -689,7 +702,7 @@ function render(){
   $('#topHeader').innerHTML = sectionTitle
     ? `<div class="settings-heading"><button class="th-gear settings-back" data-a="settingssection" aria-label="返回设置">‹</button><h1>${sectionTitle}</h1></div>`
     : `<h1>${TAB_TITLES[S.tab] || '作业小达人'}</h1>
-       <button class="th-gear" data-a="gotab" data-v="settings">⚙️ 设置</button>`;
+       <button class="th-gear" data-a="gotab" data-v="settings">${navIcon('settings')}<span>设置</span></button>`;
 
   let pageHTML = '';
   if(S.tab === 'home') pageHTML = pageHome(child);
