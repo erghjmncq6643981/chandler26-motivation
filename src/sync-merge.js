@@ -273,6 +273,74 @@ export function extractSyncPayload(state) {
   };
 }
 
+function syncIsPristineChild(child) {
+  if (!child || child.name !== '小朋友') return false;
+  if (child.avatarImage) return false;
+  if ((child.avatar || '👦') !== '👦') return false;
+  if ((child.grade || '小学-1年级') !== '小学-1年级') return false;
+  const subjects = Array.isArray(child.subjects) ? child.subjects : [];
+  if (
+    subjects.length !== 4 ||
+    subjects[0] !== '语文' ||
+    subjects[1] !== '数学' ||
+    subjects[2] !== '英语' ||
+    subjects[3] !== '其他'
+  ) {
+    return false;
+  }
+  if (
+    (child.tasks?.length || 0) > 0 ||
+    (child.habits?.length || 0) > 0 ||
+    (child.rewards?.length || 0) > 0 ||
+    (child.redemptions?.length || 0) > 0 ||
+    (child.pointLogs?.length || 0) > 0 ||
+    (child.pets?.length || 0) > 0 ||
+    (child.petLogs?.length || 0) > 0
+  ) {
+    return false;
+  }
+  const pts = child.points || {};
+  if ((pts.balance || 0) !== 0 || (pts.earned || 0) !== 0 || (pts.redeemed || 0) !== 0) return false;
+  if ((child.focusStats?.rounds || 0) !== 0 || (child.focusStats?.minutes || 0) !== 0) return false;
+  const tombstones = child.tombstones || {};
+  if (
+    Object.keys(tombstones.tasks || {}).length > 0 ||
+    Object.keys(tombstones.habits || {}).length > 0 ||
+    Object.keys(tombstones.rewards || {}).length > 0
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function syncIsPristineParent(parent) {
+  return Boolean(parent && parent.name === '默认家长' && (parent.pin === '123456' || parent.pin === '1234'));
+}
+
+function syncFilterPristinePair(localList = [], remoteList = [], isPristine, tombstoneMap = {}) {
+  const localOnlyPristine = localList.length === 1 && isPristine(localList[0]);
+  const remoteOnlyPristine = remoteList.length === 1 && isPristine(remoteList[0]);
+  const markDropped = (item, keptList) => {
+    if (item?.id && !keptList.some(x => x?.id === item.id)) {
+      tombstoneMap[item.id] = Math.max(Date.now(), (Number(item.updatedAt) || 0) + 1);
+    }
+  };
+
+  if (localOnlyPristine && remoteList.length > 0 && !remoteOnlyPristine) {
+    markDropped(localList[0], remoteList);
+    return { local: [], remote: remoteList };
+  }
+  if (remoteOnlyPristine && localList.length > 0 && !localOnlyPristine) {
+    markDropped(remoteList[0], localList);
+    return { local: localList, remote: [] };
+  }
+  if (localOnlyPristine && remoteOnlyPristine && localList[0].id !== remoteList[0].id) {
+    markDropped(localList[0], remoteList);
+    return { local: [], remote: remoteList };
+  }
+  return { local: localList, remote: remoteList };
+}
+
 export function mergeFamilyStates(localState, remoteState) {
   if (!remoteState) return localState;
   const tombstones = {
@@ -280,10 +348,12 @@ export function mergeFamilyStates(localState, remoteState) {
     parents: syncMergeTombstones(localState.tombstones?.parents, remoteState.tombstones?.parents)
   };
 
-  let parents = syncMergeById(localState.parents || [], remoteState.parents || [], tombstones.parents);
+  const parentPair = syncFilterPristinePair(localState.parents || [], remoteState.parents || [], syncIsPristineParent, tombstones.parents);
+  let parents = syncMergeById(parentPair.local, parentPair.remote, tombstones.parents);
   if (!parents.length) parents = (localState.parents || remoteState.parents || []).slice(0, 1);
 
-  let children = syncMergeById(localState.children || [], remoteState.children || [], tombstones.children, syncMergeChild);
+  const childPair = syncFilterPristinePair(localState.children || [], remoteState.children || [], syncIsPristineChild, tombstones.children);
+  let children = syncMergeById(childPair.local, childPair.remote, tombstones.children, syncMergeChild);
   if (!children.length) children = (localState.children || remoteState.children || []).slice(0, 1);
 
   const activeChildId = children.some(c => c.id === localState.activeChildId) ? localState.activeChildId : children[0].id;
