@@ -15,13 +15,13 @@
   --shadow-lg:0 20px 60px rgba(90,45,0,.20);
 }
 *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
-html,body{height:100%;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Helvetica Neue",Arial,sans-serif;color:var(--txt);background:var(--bg);overflow:hidden;touch-action:manipulation;overscroll-behavior:none;-webkit-text-size-adjust:100%}
+html,body{height:100%;height:-webkit-fill-available;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Helvetica Neue",Arial,sans-serif;color:var(--txt);background:#FFFDF9;overflow:hidden;touch-action:manipulation;overscroll-behavior:none;-webkit-text-size-adjust:100%}
 button,input,select,textarea{font-family:inherit}
 button{cursor:pointer}
 
 .app-frame{
-  width:100%;height:100vh;height:100dvh;background:var(--bg);
-  overflow:hidden;position:relative;display:flex;flex-direction:column;
+  position:fixed;inset:0;width:100%;height:auto;background:var(--bg);
+  overflow:hidden;display:flex;flex-direction:column;
   padding:0 env(safe-area-inset-right) 0 env(safe-area-inset-left);
 }
 
@@ -508,15 +508,26 @@ button.chk.done:hover{opacity:.85}
   overflow-wrap: anywhere;
 }
 .app-frame.is-portrait .sidebar{display:none}
-.app-frame.is-portrait .th-gear{display:inline-flex}
+.app-frame.is-portrait .top-header{
+  min-height:calc(48px + env(safe-area-inset-top));background:#FFFDF9;color:#2D2010;
+  border-bottom:1px solid var(--line);padding:env(safe-area-inset-top) 16px 0;
+}
+.app-frame.is-portrait .top-header h1{color:#2D2010;font-size:18px;font-weight:800}
+.app-frame.is-portrait .th-gear{
+  display:inline-flex;background:#FFF4E5;color:var(--ora-3);border:1px solid #FFE0B5;
+}
+.app-frame.is-portrait .settings-heading .settings-back{
+  justify-content:center;padding:0;width:36px;min-width:36px;height:36px;min-height:36px;border-radius:50%;
+}
 .app-frame.is-portrait .portrait-child-bar{display:flex}
-.app-frame.is-portrait .content-scroll{padding:14px 16px calc(88px + env(safe-area-inset-bottom))}
+.app-frame.is-portrait .content-scroll{padding:12px 14px 20px}
 .app-frame.is-portrait .tabbar{
-  display:flex;position:absolute;left:0;right:0;bottom:0;
-  height:calc(72px + env(safe-area-inset-bottom));background:#fff;
-  border-top:1px solid #EFEFEF;padding:4px 8px calc(10px + env(safe-area-inset-bottom));
+  display:flex;position:relative;flex-shrink:0;
+  height:auto;background:#fff;
+  border-top:1px solid #EFEFEF;padding:6px 8px calc(6px + env(safe-area-inset-bottom));
   z-index:10;box-shadow:0 -4px 18px rgba(0,0,0,.04);
 }
+.app-frame.is-portrait .tab-btn{min-height:44px;gap:2px}
 .app-frame.is-portrait :is(.grid-2,.grid-asymm,.pet-layout){grid-template-columns:minmax(0,1fr)}
 @media (max-width: 460px) {
   .content-scroll{padding-inline:10px}
