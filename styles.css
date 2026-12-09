@@ -524,10 +524,10 @@ button.chk.done:hover{opacity:.85}
 .app-frame.is-portrait .tabbar{
   display:flex;position:relative;flex-shrink:0;
   height:auto;background:#fff;
-  border-top:1px solid #EFEFEF;padding:6px 8px calc(6px + env(safe-area-inset-bottom));
+  border-top:1px solid #EFEFEF;padding:5px 8px max(8px,calc(env(safe-area-inset-bottom) - 18px));
   z-index:10;box-shadow:0 -4px 18px rgba(0,0,0,.04);
 }
-.app-frame.is-portrait .tab-btn{min-height:44px;gap:2px}
+.app-frame.is-portrait .tab-btn{min-height:40px;gap:2px}
 .app-frame.is-portrait :is(.grid-2,.grid-asymm,.pet-layout){grid-template-columns:minmax(0,1fr)}
 @media (max-width: 460px) {
   .content-scroll{padding-inline:10px}
