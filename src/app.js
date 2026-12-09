@@ -2556,4 +2556,8 @@ window.addEventListener('online', () => {
   }
 });
 
+for (const ev of ['gesturestart', 'gesturechange']) {
+  document.addEventListener(ev, event => event.preventDefault(), { passive: false });
+}
+
 start();
