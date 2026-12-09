@@ -72,6 +72,11 @@ button{cursor:pointer}
   background:#F1F8F3;border:1px solid #D3EBD9;color:#2E7D32;border-radius:12px;
   padding:8px 11px;font-size:11px;display:flex;align-items:center;gap:7px;font-weight:600;
 }
+.offline-chip-btn{width:100%;text-align:left;cursor:pointer;transition:background .15s,border-color .15s}
+.offline-chip-btn:hover{background:#E3F3E7;border-color:#A5D6B2}
+.offline-chip-btn.is-err{background:#FFF5F5;border-color:#FECACA;color:#C62828}
+.offline-chip-btn.is-err .offline-dot{background:#E53935}
+.offline-chip-btn.is-busy .offline-dot{background:#FF9500}
 .offline-dot{width:8px;height:8px;border-radius:50%;background:#3DA854;flex-shrink:0}
 
 .main-col{flex:1;display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--bg)}
@@ -495,6 +500,9 @@ button.chk.done:hover{opacity:.85}
 .update-banner{display:flex;align-items:center;justify-content:space-between;gap:12px;background:#FFF7EA;border:1px solid #F7D49A;border-radius:14px;padding:10px 14px;margin-bottom:14px;font-size:13px;font-weight:700;color:var(--ora-3)}
 .rescue-card{max-width:560px;margin:24px auto}
 .rescue-actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:14px}
+.sync-fields label{display:block;font-size:12px;font-weight:600;color:#666;margin:10px 0 5px}
+.sync-fields input{width:100%;border:1px solid #E2E3E8;border-radius:12px;padding:10px 12px;font-size:13px;background:#FAFAFC;outline:none}
+.sync-fields input:focus{border-color:var(--ora-2);background:#fff}
 
 .task-title,.task-detail,.parse-detail,.grp-item,.portrait-child-bar {
   overflow-wrap: anywhere;

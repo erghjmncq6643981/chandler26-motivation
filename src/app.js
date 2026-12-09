@@ -5,6 +5,7 @@ import { applyDailyPetDecay, awardPetFocusBonus, canAffordPetAction, claimDailyW
 import { CURRENT_SCHEMA_VERSION, isParentPin, makeDefaultState, makeInitialChild, makeParentAccount, readBackupState, readBackupStateWithMeta, readChildPreferences, SCHOOL_GRADES, schoolGradeValue } from "./model.js";
 import { pagePoints } from "./points-view.js";
 import { openStorage, requestPersistentStorage, registerOfflineWorker } from "./storage.js";
+import { clearCloudSyncConfig, decodeSyncBundle, deleteRecordingFromCloud, downloadRecordingFromCloud, encodeSyncBundle, isCloudSyncConfigured, loadCloudSyncConfig, performCloudSync, saveCloudSyncConfig, testCloudSyncConnection } from "./cloud-sync.js";
 
 
 function renderAvatarInner(child){
@@ -60,6 +61,12 @@ let settingsSection = '';
 let preferencesChildId = '';
 let petUiState = { foodTrayOpen: false, bathScrubActive: false, bathScrubCount: 0 };
 let lastScrubPoint = null;
+let cloudSyncCfg = loadCloudSyncConfig();
+let cloudSyncStatus = isCloudSyncConfigured(cloudSyncCfg) ? 'idle' : 'off';
+let cloudSyncError = '';
+let syncDebounceTimer = null;
+let syncInFlight = false;
+let applyingCloudMerge = false;
 
 const wideViewport = matchMedia('(min-width: 900px)');
 const appFrame = $('#appFrame');
@@ -124,6 +131,7 @@ function saveState() {
     try {
       const nextRev = await storage.save({ state: S, snapshots }, currentRevision);
       if (Number.isInteger(nextRev)) currentRevision = nextRev;
+      if (!applyingCloudMerge) scheduleCloudSync();
       return true;
     } catch (error) {
       if (error?.message === 'STALE_REVISION') {
@@ -137,6 +145,53 @@ function saveState() {
   };
   saveChain = saveChain.then(task, task);
   return saveChain;
+}
+
+function scheduleCloudSync() {
+  if (!isCloudSyncConfigured(cloudSyncCfg)) return;
+  clearTimeout(syncDebounceTimer);
+  syncDebounceTimer = setTimeout(() => {
+    runCloudSync(false);
+  }, 1400);
+}
+
+async function runCloudSync(manual = false) {
+  if (!S || !isCloudSyncConfigured(cloudSyncCfg) || syncInFlight) return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    cloudSyncStatus = 'offline';
+    if (manual) toast('当前离线，恢复联网后会自动同步');
+    render();
+    return;
+  }
+  syncInFlight = true;
+  cloudSyncStatus = 'syncing';
+  cloudSyncError = '';
+  if (manual) render();
+  try {
+    const res = await performCloudSync({
+      config: cloudSyncCfg,
+      getLocalState: () => S,
+      applyMergedState: async mergedState => {
+        applyingCloudMerge = true;
+        S = mergedState;
+        try { await saveState(); } finally { applyingCloudMerge = false; }
+      },
+      storage
+    });
+    if (res?.config) cloudSyncCfg = res.config;
+    cloudSyncStatus = 'synced';
+    render();
+    if (manual) {
+      toast(res?.uploadedAudioCount ? `云同步完成，已上传 ${res.uploadedAudioCount} 条录音` : '云同步完成');
+    }
+  } catch (error) {
+    cloudSyncStatus = typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'error';
+    cloudSyncError = error?.message || '同步失败';
+    render();
+    if (manual) toast('同步失败：' + cloudSyncError);
+  } finally {
+    syncInFlight = false;
+  }
 }
 
 async function saveParentUpdate(changes, message) {
@@ -501,10 +556,49 @@ function preferenceChild() {
   return S.children.find(child => child.id === preferencesChildId) || activeChild();
 }
 
+function pageCloudSync() {
+  const configured = isCloudSyncConfigured(cloudSyncCfg);
+  const statusLabel = !configured
+    ? '未启用'
+    : (cloudSyncStatus === 'syncing' ? '同步中…'
+      : (cloudSyncStatus === 'offline' ? '当前离线，联网后自动同步'
+        : (cloudSyncStatus === 'error' ? '上次同步失败：' + (cloudSyncError || '请检查配置')
+          : `已连接${cloudSyncCfg.lastSyncAt ? ' · 上次同步 ' + cloudSyncCfg.lastSyncAt : ''}`)));
+  return `<div class="card">
+    <div class="card-h">
+      <h2>☁️ 家庭云同步（双端互通）</h2>
+      ${configured ? '<button class="btn btn-pri btn-sm" data-a="syncnow">🔄 立即同步</button>' : ''}
+    </div>
+    <div class="warn-box" style="margin-bottom:12px">
+      当前状态：<b>${esc(statusLabel)}</b><br>
+      配置一次后，iPad 与家人手机自动合并作业、习惯、积分流水，并按需下载回听朗读录音；两端可各自保持「家长模式」或「宝贝模式」。
+    </div>
+    ${configured ? `<div class="btn-row" style="margin-bottom:12px">
+      <button class="btn btn-gho" data-a="copysyncbundle">📋 复制家庭绑定码</button>
+      <button class="btn btn-gho" data-a="pastesyncbundle">📥 粘贴绑定码</button>
+    </div>` : `<div style="margin-bottom:12px">
+      <button class="btn btn-gho btn-sm" data-a="pastesyncbundle">📥 已有家人发来的绑定码？点击粘贴</button>
+    </div>`}
+    <div class="sync-fields">
+      <label for="syncUrlIn">Supabase Project URL</label>
+      <input type="text" id="syncUrlIn" value="${esc(cloudSyncCfg?.url || '')}" placeholder="https://xxxxxxxx.supabase.co">
+      <label for="syncKeyIn">Supabase Anon Key（Publishable Key）</label>
+      <input type="text" id="syncKeyIn" value="${esc(cloudSyncCfg?.anonKey || '')}" placeholder="eyJ... 或 sb_publishable_...">
+      <label for="syncFamilyKeyIn">自定义家庭同步口令（两台设备填一致，建议 8 位以上）</label>
+      <input type="text" id="syncFamilyKeyIn" value="${esc(cloudSyncCfg?.familyKey || '')}" placeholder="例如：chengcheng-home-2026">
+    </div>
+    <div class="btn-row">
+      <button class="btn btn-pri" data-a="savesynccfg">🧪 测试并启用同步</button>
+      ${configured ? '<button class="btn btn-danger" data-a="disablesync">🔌 断开同步</button>' : ''}
+    </div>
+  </div>`;
+}
+
 function pageSettings(){
   if (settingsSection === 'account') return pageAccountMode();
   if (settingsSection === 'preferences') return pagePreferences();
   if (settingsSection === 'members' && S.role === 'parent') return pageFamilyMembers();
+  if (settingsSection === 'sync' && S.role === 'parent') return pageCloudSync();
   const isP = S.role === 'parent';
   const child = activeChild();
   const accountCard = `<div class="card settings-account">
@@ -531,6 +625,7 @@ function pageSettings(){
   const generalCard = `<div class="card">
     <div class="card-h"><h2>家庭管理</h2></div>
     ${isP ? `<button class="grp-item settings-entry" data-a="settingssection" data-v="members"><span class="gi">👥</span><span class="gt">家庭成员管理</span><span class="gv">${S.parents.length} 位家长 ›</span></button>` : ''}
+    ${isP ? `<button class="grp-item settings-entry" data-a="settingssection" data-v="sync"><span class="gi">☁️</span><span class="gt">家庭云同步</span><span class="gv">${isCloudSyncConfigured(cloudSyncCfg) ? (cloudSyncStatus==='error'?'异常':'已开启') : '未配置'} ›</span></button>` : ''}
     <button class="grp-item settings-entry" data-a="settingssection" data-v="account"><span class="gi">🔐</span><span class="gt">账号模式</span><span class="gv">${isP?'家长模式':'宝贝模式'} ›</span></button>
     <button class="grp-item settings-entry" data-a="settingssection" data-v="preferences"><span class="gi">⚙️</span><span class="gt">偏好设置</span><span class="gv" aria-hidden="true">›</span></button>
   </div>`;
@@ -584,11 +679,13 @@ function render(){
     </div>
     <div class="side-bottom">
       <button class="nav-item ${S.tab==='settings'?'on':''}" data-a="gotab" data-v="settings"><span class="ni">⚙️</span><span>设置</span></button>
-      <div class="offline-chip"><span class="offline-dot"></span><span>本地离线 · 数据存本机</span></div>
+      ${isCloudSyncConfigured(cloudSyncCfg)
+        ? `<button type="button" class="offline-chip offline-chip-btn ${cloudSyncStatus==='error'?'is-err':(cloudSyncStatus==='syncing'?'is-busy':'')}" data-a="syncnow" title="点击立即同步"><span class="offline-dot"></span><span>${cloudSyncStatus==='syncing'?'☁️ 同步中…':(cloudSyncStatus==='offline'?'☁️ 离线待同步':(cloudSyncStatus==='error'?'☁️ 同步异常（点重试）':`☁️ 云同步${cloudSyncCfg.lastSyncAt?' · '+cloudSyncCfg.lastSyncAt:''}`))}</span></button>`
+        : '<div class="offline-chip"><span class="offline-dot"></span><span>本地离线 · 数据存本机</span></div>'}
     </div>
   `;
 
-  const sectionTitle = S.tab === 'settings' && { account: '账号模式', preferences: '偏好设置', members: '家庭成员管理' }[settingsSection];
+  const sectionTitle = S.tab === 'settings' && { account: '账号模式', preferences: '偏好设置', members: '家庭成员管理', sync: '家庭云同步' }[settingsSection];
   $('#topHeader').innerHTML = sectionTitle
     ? `<div class="settings-heading"><button class="th-gear settings-back" data-a="settingssection" aria-label="返回设置">‹</button><h1>${sectionTitle}</h1></div>`
     : `<h1>${TAB_TITLES[S.tab] || '作业小达人'}</h1>
@@ -647,7 +744,20 @@ async function openRecordModal(child, task, dateStr) {
   const rec = getTaskRecording(task, dateStr);
   let audioSrc = '';
   if (rec?.blobId && storage?.getMediaBlob) {
-    const media = await storage.getMediaBlob(rec.blobId).catch(() => null);
+    let media = await storage.getMediaBlob(rec.blobId).catch(() => null);
+    if (!media && rec.remotePath && isCloudSyncConfigured(cloudSyncCfg)) {
+      try {
+        toast('正在从云端加载录音…');
+        const cloudBlob = await downloadRecordingFromCloud(cloudSyncCfg, rec.remotePath);
+        media = await storage.saveMediaBlob({
+          id: rec.blobId,
+          blob: cloudBlob,
+          mimeType: rec.mimeType || cloudBlob.type || 'audio/mp4',
+          durationSec: rec.durationSec || 0,
+          createdAt: rec.recordedAt || ''
+        });
+      } catch {}
+    }
     if (media?.blob instanceof Blob) {
       activeAudioUrl = URL.createObjectURL(media.blob);
       audioSrc = activeAudioUrl;
@@ -1242,11 +1352,12 @@ document.addEventListener('click', async e => {
       if(!childSchoolGrade){ toast('请选择具体年级'); break; }
       if(window._editChildId){
         const c = S.children.find(x=>x.id===window._editChildId);
-        if(c){ c.name = name; c.grade = childSchoolGrade; c.avatar = window._cAvatar; c.avatarImage = window._cAvatarImg || ''; }
+        if(c){ c.name = name; c.grade = childSchoolGrade; c.avatar = window._cAvatar; c.avatarImage = window._cAvatarImg || ''; c.updatedAt = Date.now(); }
         toast('宝贝档案已更新');
       } else {
         const nc = makeInitialChild(name, childSchoolGrade, window._cAvatar);
         nc.avatarImage = window._cAvatarImg || '';
+        nc.updatedAt = Date.now();
         S.children.push(nc); S.activeChildId = nc.id;
         resetFocusTimer(nc);
         toast('已添加宝贝：' + name);
@@ -1307,11 +1418,15 @@ document.addEventListener('click', async e => {
     case 'deltask': {
       if(S.role !== 'parent') break;
       const victim = child.tasks.find(x => x.id === v);
-      if (victim?.recordings && storage?.deleteMediaBlob) {
+      if (victim?.recordings) {
         for (const rec of Object.values(victim.recordings)) {
-          if (rec?.blobId) storage.deleteMediaBlob(rec.blobId).catch(() => {});
+          if (rec?.blobId && storage?.deleteMediaBlob) storage.deleteMediaBlob(rec.blobId).catch(() => {});
+          if (rec?.remotePath && isCloudSyncConfigured(cloudSyncCfg)) deleteRecordingFromCloud(cloudSyncCfg, rec.remotePath).catch(() => {});
         }
       }
+      child.tombstones ??= { tasks: {}, habits: {}, rewards: {} };
+      child.tombstones.tasks[v] = Date.now();
+      child.updatedAt = Date.now();
       child.tasks = child.tasks.filter(x=>x.id!==v); saveState(); render(); toast('已删除作业'); break;
     }
     case 'edittask': {
@@ -1370,9 +1485,10 @@ document.addEventListener('click', async e => {
       if (!schedule) break;
       const needRecording = $('#editTaskRecBtn') ? $('#editTaskRecBtn').classList.contains('on') : isReadingTask(task);
       if (S.subjectFilter === task.subject) S.subjectFilter = subject;
-      Object.assign(task, { title, detail, subject, needRecording });
+      Object.assign(task, { title, detail, subject, needRecording, updatedAt: Date.now() });
       updateTaskPoints(task, points);
       updateTaskSchedule(task, schedule);
+      child.updatedAt = Date.now();
       closeModal(); saveState(); render(); toast('作业已更新');
       break;
     }
@@ -1466,7 +1582,7 @@ document.addEventListener('click', async e => {
         toast('保存录音失败，请重试');
         break;
       }
-      const oldBlobId = setTaskRecording(task, st.dateStr, { blobId, durationSec, mimeType: actualMime, recordedAt: createdAt });
+      const oldBlobId = setTaskRecording(task, st.dateStr, { blobId, durationSec, mimeType: actualMime, recordedAt: createdAt, createdAt: Date.now() });
       if (oldBlobId && storage?.deleteMediaBlob) storage.deleteMediaBlob(oldBlobId).catch(() => {});
       await saveState();
       render();
@@ -1478,8 +1594,10 @@ document.addEventListener('click', async e => {
       const task = child.tasks.find(item => item.id === v);
       const dateStr = el.dataset.date || S.date;
       if (!task) break;
+      const oldRec = getTaskRecording(task, dateStr);
       const oldBlobId = clearTaskRecording(task, dateStr);
       if (oldBlobId && storage?.deleteMediaBlob) storage.deleteMediaBlob(oldBlobId).catch(() => {});
+      if (oldRec?.remotePath && isCloudSyncConfigured(cloudSyncCfg)) deleteRecordingFromCloud(cloudSyncCfg, oldRec.remotePath).catch(() => {});
       await saveState();
       render();
       await openRecordModal(child, task, dateStr);
@@ -1583,7 +1701,7 @@ document.addEventListener('click', async e => {
         const text = t.title.trim() + ' ' + (t.detail || '').trim();
         child.tasks.unshift({
           id:uid(), ...schedule, subject:t.subject, title:t.title.trim(), detail:(t.detail||'').trim(),
-          points:t.points, read:false, ...(isReadingText(text) ? { needRecording: true } : {}), completions:{}, recordings:{}
+          points:t.points, read:false, ...(isReadingText(text) ? { needRecording: true } : {}), completions:{}, recordings:{}, updatedAt: Date.now()
         });
       });
       selectHomeworkDate(firstTaskDate(schedule));
@@ -1604,7 +1722,7 @@ document.addEventListener('click', async e => {
       valid.reverse().forEach(it => {
         child.tasks.unshift({
           id:uid(), ...schedule, subject:_addSubj, title:it.title.trim(), detail:(it.detail||'').trim(),
-          points:it.points, read:_addRead, ...(_addRecord ? { needRecording: true } : {}), completions:{}, recordings:{}
+          points:it.points, read:_addRead, ...(_addRecord ? { needRecording: true } : {}), completions:{}, recordings:{}, updatedAt: Date.now()
         });
       });
       selectHomeworkDate(firstTaskDate(schedule));
@@ -1621,13 +1739,18 @@ document.addEventListener('click', async e => {
       }
       const h = child.habits.find(x=>x.id===v); if(!h) break;
       const idx = h.dates.indexOf(S.date);
+      const nowTs = Date.now();
+      h.dateMeta ??= {};
+      h.updatedAt = nowTs;
       if(idx >= 0){
         h.dates.splice(idx, 1);
+        h.dateMeta[S.date] = { checked: false, at: nowTs };
         child.petTreats = Math.max(0, (child.petTreats || 0) - 1);
         recordPointMutation(child, 'revert_earn', h.points, '取消习惯打卡：'+h.name, h.emoji, { date: S.date });
         toast('已取消打卡');
       } else {
         h.dates.push(S.date);
+        h.dateMeta[S.date] = { checked: true, at: nowTs };
         child.petTreats = (child.petTreats || 0) + 1;
         recordPointMutation(child, 'earn', h.points, '习惯打卡：'+h.name, h.emoji);
         toast(`打卡成功 +${h.points} 积分 · 🍪 +1 口粮`);
@@ -1646,10 +1769,16 @@ document.addEventListener('click', async e => {
     case 'pickhicon': window._hIcon=v; document.querySelectorAll('#hIconChips button').forEach(b=>b.classList.toggle('on',b.dataset.v===v)); break;
     case 'savehabit': {
       const n=($('#hNameIn').value||'').trim(); if(!n){ toast('请输入习惯名称'); break; }
-      child.habits.unshift({ id:uid(), name:n, emoji:window._hIcon||'🌅', points:Math.max(1,parseInt($('#hPtsIn').value,10)||5), dates:[] });
+      child.habits.unshift({ id:uid(), name:n, emoji:window._hIcon||'🌅', points:Math.max(1,parseInt($('#hPtsIn').value,10)||5), dates:[], dateMeta:{}, updatedAt: Date.now() });
       closeModal(); saveState(); render(); toast('习惯已添加'); break;
     }
-    case 'delhabit': child.habits = child.habits.filter(h=>h.id!==v); saveState(); render(); toast('已删除习惯'); break;
+    case 'delhabit': {
+      if (S.role !== 'parent') break;
+      child.tombstones ??= { tasks: {}, habits: {}, rewards: {} };
+      child.tombstones.habits[v] = Date.now();
+      child.habits = child.habits.filter(h=>h.id!==v);
+      saveState(); render(); toast('已删除习惯'); break;
+    }
 
     /* 番茄钟 */
     case 'toggletimer': {
@@ -1794,29 +1923,36 @@ document.addEventListener('click', async e => {
       break;
     case 'savereward': {
       const name=($('#rNameIn').value||'').trim(); if(!name){ toast('请输入奖励名称'); break; }
-      const item = { name, category:window._rCat, desc:($('#rDescIn').value||'').trim(), cost:Math.max(1,parseInt($('#rCostIn').value,10)||50), icon:window._rIcon };
+      const item = { name, category:window._rCat, desc:($('#rDescIn').value||'').trim(), cost:Math.max(1,parseInt($('#rCostIn').value,10)||50), icon:window._rIcon, updatedAt: Date.now() };
       if(window._editRewardId){
         const r=child.rewards.find(x=>x.id===window._editRewardId); if(r) Object.assign(r, item);
       } else child.rewards.unshift(Object.assign({id:uid()}, item));
       closeModal(); saveState(); render(); toast('奖励已保存'); break;
     }
-    case 'delreward': child.rewards = child.rewards.filter(r=>r.id!==v); saveState(); render(); toast('奖励已删除'); break;
+    case 'delreward': {
+      if (S.role !== 'parent') break;
+      child.tombstones ??= { tasks: {}, habits: {}, rewards: {} };
+      child.tombstones.rewards[v] = Date.now();
+      child.rewards = child.rewards.filter(r=>r.id!==v);
+      saveState(); render(); toast('奖励已删除'); break;
+    }
     case 'redeem': {
       const r = child.rewards.find(x=>x.id===v); if(!r) break;
       if(child.points.balance < r.cost){ toast('积分不足'); break; }
       recordPointMutation(child, 'spend', r.cost, '兑换：'+r.name, r.icon);
-      child.redemptions.unshift({ id:uid(), name:r.name, icon:r.icon, date:todayStr(0), cost:r.cost, status:'pending' });
+      child.redemptions.unshift({ id:uid(), name:r.name, icon:r.icon, date:todayStr(0), cost:r.cost, status:'pending', updatedAt: Date.now() });
       saveState(); render(); toast('兑换成功，已加入待使用记录'); break;
     }
     case 'userecord': {
       const rec = child.redemptions.find(x=>x.id===v);
-      if(rec && rec.status==='pending'){ rec.status='used'; saveState(); render(); toast('已标记为已使用'); }
+      if(rec && rec.status==='pending'){ rec.status='used'; rec.updatedAt=Date.now(); saveState(); render(); toast('已标记为已使用'); }
       break;
     }
     case 'rejectrecord': {
       const rec = child.redemptions.find(x=>x.id===v);
       if(rec && rec.status==='pending'){
         rec.status = 'rejected';
+        rec.updatedAt = Date.now();
         recordPointMutation(child, 'refund', rec.cost, '兑换拒绝退分：'+rec.name, '↩️');
         saveState(); render(); toast(`已拒绝并退回 ${rec.cost} 积分`);
       }
@@ -1973,12 +2109,101 @@ document.addEventListener('click', async e => {
 
     /* 设置 */
     case 'settingssection':
-      if (v === 'members' && S.role !== 'parent') break;
+      if ((v === 'members' || v === 'sync') && S.role !== 'parent') break;
       settingsSection = v || '';
       preferencesChildId = child.id;
       render();
       $('#contentScroll').scrollTop = 0;
       break;
+    case 'syncnow': {
+      if (!isCloudSyncConfigured(cloudSyncCfg)) {
+        if (S.role === 'parent') { S.tab = 'settings'; settingsSection = 'sync'; render(); }
+        break;
+      }
+      await runCloudSync(true);
+      break;
+    }
+    case 'savesynccfg': {
+      if (S.role !== 'parent') break;
+      const url = ($('#syncUrlIn')?.value || '').trim().replace(/\/+$/, '');
+      const anonKey = ($('#syncKeyIn')?.value || '').trim();
+      const familyKey = ($('#syncFamilyKeyIn')?.value || '').trim();
+      if (!/^https?:\/\//i.test(url)) { toast('请输入有效的 Supabase URL'); break; }
+      if (!anonKey) { toast('请输入 Supabase Anon Key'); break; }
+      if (familyKey.length < 6) { toast('家庭同步口令至少需要 6 位字符'); break; }
+      toast('正在测试云端连接…');
+      const testCfg = { url, anonKey, familyKey, enabled: true, serverVersion: 0, lastSyncAt: '' };
+      const check = await testCloudSyncConnection(testCfg);
+      if (!check.ok) {
+        toast('连接失败：' + (check.error || '请检查配置与 SQL'));
+        break;
+      }
+      cloudSyncCfg = saveCloudSyncConfig({ ...testCfg, serverVersion: check.serverVersion || 0 });
+      await runCloudSync(true);
+      break;
+    }
+    case 'copysyncbundle': {
+      if (!isCloudSyncConfigured(cloudSyncCfg)) break;
+      const code = encodeSyncBundle(cloudSyncCfg);
+      let copied = false;
+      try {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(code);
+          copied = true;
+        }
+      } catch {}
+      openModal('📋 家庭绑定码', `
+        <div class="warn-box" style="margin-bottom:10px">
+          ${copied ? '已复制到剪贴板！发微信给家人，在「设置 → 家庭云同步 → 粘贴绑定码」即可一键绑定。' : '请长按全选下方绑定码复制发给家人：'}
+        </div>
+        <textarea readonly id="syncBundleOut" style="min-height:92px;font-size:12px">${esc(code)}</textarea>
+        <div class="btn-row"><button class="btn btn-pri" data-a="closemodal">知道了</button></div>
+      `);
+      break;
+    }
+    case 'pastesyncbundle': {
+      if (S.role !== 'parent') break;
+      openModal('📥 粘贴家庭绑定码', `
+        <label for="syncBundleIn">粘贴家人发来的绑定码（MOTIVSYNC1:...）</label>
+        <textarea id="syncBundleIn" placeholder="MOTIVSYNC1:..."></textarea>
+        <div class="btn-row">
+          <button class="btn btn-gho" data-a="closemodal">取消</button>
+          <button class="btn btn-pri" data-a="applysyncbundle">验证并同步</button>
+        </div>
+      `);
+      break;
+    }
+    case 'applysyncbundle': {
+      if (S.role !== 'parent') break;
+      let decoded;
+      try {
+        decoded = decodeSyncBundle($('#syncBundleIn')?.value || '');
+      } catch (err) {
+        toast(err?.message || '绑定码无效');
+        break;
+      }
+      toast('正在连接并拉取家庭数据…');
+      const testCfg = { ...decoded, enabled: true, serverVersion: 0, lastSyncAt: '' };
+      const check = await testCloudSyncConnection(testCfg);
+      if (!check.ok) {
+        toast('连接失败：' + (check.error || '请检查网络或配置'));
+        break;
+      }
+      cloudSyncCfg = saveCloudSyncConfig({ ...testCfg, serverVersion: check.serverVersion || 0 });
+      closeModal();
+      await runCloudSync(true);
+      break;
+    }
+    case 'disablesync': {
+      if (S.role !== 'parent') break;
+      clearCloudSyncConfig();
+      cloudSyncCfg = null;
+      cloudSyncStatus = 'off';
+      cloudSyncError = '';
+      render();
+      toast('已断开云同步（本机数据已完整保留）');
+      break;
+    }
     case 'childactivity':
       S.tab = 'points';
       S.pointsSub = 'history';
@@ -2004,6 +2229,7 @@ document.addEventListener('click', async e => {
         break;
       }
       preferenceChild().preferences = next;
+      preferenceChild().updatedAt = Date.now();
       saveState(); render(); toast('偏好已保存');
       break;
     }
@@ -2026,7 +2252,7 @@ document.addEventListener('click', async e => {
         if (!isParentPin(pinInput.value)) { toast('请输入 6-16 位密码（不含空格）'); break; }
         parents = [...S.parents, makeParentAccount(name, pinInput.value)];
       } else {
-        parents = S.parents.map(parent => parent.id === S.activeParentId ? { ...parent, name } : parent);
+        parents = S.parents.map(parent => parent.id === S.activeParentId ? { ...parent, name, updatedAt: Date.now() } : parent);
       }
       await saveParentUpdate({ parents }, '家长账号已保存');
       break;
@@ -2061,7 +2287,7 @@ document.addEventListener('click', async e => {
       if(($('#oldPinIn').value||'') !== activeParent().pin){ toast('当前密码错误'); break; }
       const np = $('#newPinIn').value || '';
       if(!isParentPin(np)){ toast('请输入 6-16 位密码（不含空格）'); break; }
-      const parents = S.parents.map(parent => parent.id === S.activeParentId ? { ...parent, pin: np } : parent);
+      const parents = S.parents.map(parent => parent.id === S.activeParentId ? { ...parent, pin: np, updatedAt: Date.now() } : parent);
       await saveParentUpdate({ parents }, '家长密码已更新');
       break;
     }
@@ -2305,6 +2531,9 @@ async function start() {
     renderRecoveryScreen(error, rawRecord);
   }
   requestPersistentStorage().catch(error => console.warn('Persistent storage unavailable', error));
+  if (isCloudSyncConfigured(cloudSyncCfg)) {
+    runCloudSync(false);
+  }
   registerOfflineWorker(() => {
     updateAvailable = true;
     if (S) render();
@@ -2315,5 +2544,16 @@ async function start() {
     console.error('Could not register offline worker', error);
   });
 }
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && S && isCloudSyncConfigured(cloudSyncCfg)) {
+    runCloudSync(false);
+  }
+});
+window.addEventListener('online', () => {
+  if (S && isCloudSyncConfigured(cloudSyncCfg)) {
+    runCloudSync(false);
+  }
+});
 
 start();

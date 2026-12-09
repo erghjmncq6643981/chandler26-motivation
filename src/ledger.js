@@ -131,12 +131,19 @@ export function setTaskRecording(task, dateStr, meta) {
   task.recordings ??= {};
   const previousId = task.recordings[dateStr]?.blobId || '';
   task.recordings[dateStr] = meta;
+  if (task.recordingTombstones) delete task.recordingTombstones[dateStr];
+  task.updatedAt = Date.now();
   return previousId;
 }
 
 export function clearTaskRecording(task, dateStr) {
-  const previousId = task?.recordings?.[dateStr]?.blobId || '';
+  const prevRec = task?.recordings?.[dateStr];
+  const previousId = prevRec?.blobId || '';
+  const prevAt = Number(prevRec?.createdAt) || 0;
   if (task?.recordings) delete task.recordings[dateStr];
+  task.recordingTombstones ??= {};
+  task.recordingTombstones[dateStr] = Math.max(Date.now(), prevAt + 1);
+  task.updatedAt = Math.max(Date.now(), prevAt + 1);
   return previousId;
 }
 
@@ -203,27 +210,37 @@ export function recordPointMutation(child, type, amount, reason, icon='⭐', opt
     if(opt.date === ds) child.points.today = Math.max(0, child.points.today - abs);
   }
   const logType = (type === 'earn' || type === 'refund') ? 'earn' : 'spend';
-  child.pointLogs.unshift({ id:uid(), date:ds, ts:nowStamp(), type:logType, kind:type, amount:abs, reason, icon });
+  child.pointLogs.unshift({ id:uid(), date:ds, ts:nowStamp(), createdAt:Date.now(), type:logType, kind:type, amount:abs, reason, icon });
 }
 
 export function completeTask(child, taskId, dateStr){
   const t = tasksForDate(child, dateStr).find(x => x.id === taskId);
   if(!t || getTaskStatus(t, dateStr) === 'done') return 0;
+  const now = Date.now();
   setTaskStatus(t, dateStr, 'done');
+  t.completionMeta ??= {};
+  t.completionMeta[dateStr] = { status: 'done', at: now };
+  t.updatedAt = now;
   t.awardedPoints ??= {};
   t.awardedPoints[dateStr] = t.points;
   recordPointMutation(child, 'earn', t.points, '完成作业：' + t.title, '✅');
   child.petTreats = (child.petTreats || 0) + 1;
+  child.updatedAt = now;
   return t.points;
 }
 
 export function uncompleteTask(child, taskId, dateStr){
   const t = tasksForDate(child, dateStr).find(x => x.id === taskId);
   if(!t || getTaskStatus(t, dateStr) !== 'done') return 0;
+  const now = Date.now();
   const points = getTaskAwardedPoints(t, dateStr);
   setTaskStatus(t, dateStr, 'pending');
+  t.completionMeta ??= {};
+  t.completionMeta[dateStr] = { status: 'pending', at: now };
+  t.updatedAt = now;
   if (t.awardedPoints) delete t.awardedPoints[dateStr];
   recordPointMutation(child, 'revert_earn', points, '撤销完成：' + t.title, '↩️', { date: dateStr });
   child.petTreats = Math.max(0, (child.petTreats || 0) - 1);
+  child.updatedAt = now;
   return points;
 }

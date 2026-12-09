@@ -431,6 +431,9 @@ export function performPetAction(child, actionKey, options = {}){
   const newlyUnlocked = syncPetUnlocks(child, pet);
   const titleSuffix = food ? `（${food.name}${isFavoriteFood ? '·最爱!' : ''}）` : '';
   child.petLogs.unshift({ id:uid(), petId:pet.id, icon:food?food.icon:act.icon, title:act.name + titleSuffix + ' · 状态提升', exp:expGain, ts:nowStamp() });
+  const nowTs = Date.now();
+  pet.updatedAt = nowTs;
+  child.updatedAt = nowTs;
   return {
     ok:true, action:act, usedTreats, expGain, isFavoriteFood, food, newSticker, newlyUnlocked,
     oldLevel, newLevel:pet.level, leveledUp:pet.level > oldLevel, stageChanged:newStage > oldStage

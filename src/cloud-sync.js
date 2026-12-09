@@ -1,0 +1,244 @@
+import { readBackupStateWithMeta } from "./model.js";
+import { extractSyncPayload, mergeFamilyStates } from "./sync-merge.js";
+
+const CLOUD_SYNC_STORAGE_KEY = 'chandler26-ipad-motivation-pwa:cloud-sync-v1';
+const CLOUD_DEVICE_ID_KEY = 'chandler26-ipad-motivation-pwa:device-id';
+
+function cloudGetDeviceId() {
+  if (typeof localStorage === 'undefined') return 'dev_node';
+  let id = localStorage.getItem(CLOUD_DEVICE_ID_KEY);
+  if (!id) {
+    id = 'dev_' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+    localStorage.setItem(CLOUD_DEVICE_ID_KEY, id);
+  }
+  return id;
+}
+
+export function loadCloudSyncConfig() {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = JSON.parse(localStorage.getItem(CLOUD_SYNC_STORAGE_KEY) || 'null');
+    if (!raw || typeof raw !== 'object') return null;
+    return {
+      url: String(raw.url || '').trim().replace(/\/+$/, ''),
+      anonKey: String(raw.anonKey || '').trim(),
+      familyKey: String(raw.familyKey || '').trim(),
+      enabled: Boolean(raw.enabled),
+      serverVersion: Number(raw.serverVersion || 0),
+      lastSyncAt: String(raw.lastSyncAt || '')
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveCloudSyncConfig(cfg) {
+  if (typeof localStorage === 'undefined') return cfg;
+  const clean = {
+    url: String(cfg?.url || '').trim().replace(/\/+$/, ''),
+    anonKey: String(cfg?.anonKey || '').trim(),
+    familyKey: String(cfg?.familyKey || '').trim(),
+    enabled: Boolean(cfg?.enabled),
+    serverVersion: Number(cfg?.serverVersion || 0),
+    lastSyncAt: String(cfg?.lastSyncAt || '')
+  };
+  localStorage.setItem(CLOUD_SYNC_STORAGE_KEY, JSON.stringify(clean));
+  return clean;
+}
+
+export function clearCloudSyncConfig() {
+  if (typeof localStorage !== 'undefined') localStorage.removeItem(CLOUD_SYNC_STORAGE_KEY);
+}
+
+export function isCloudSyncConfigured(cfg) {
+  return Boolean(cfg && cfg.enabled && /^https?:\/\//i.test(cfg.url) && cfg.anonKey && cfg.familyKey);
+}
+
+export function encodeSyncBundle(cfg) {
+  const payload = JSON.stringify({
+    url: String(cfg?.url || '').trim().replace(/\/+$/, ''),
+    anonKey: String(cfg?.anonKey || '').trim(),
+    familyKey: String(cfg?.familyKey || '').trim()
+  });
+  const bytes = new TextEncoder().encode(payload);
+  let binary = '';
+  for (const b of bytes) binary += String.fromCharCode(b);
+  return 'MOTIVSYNC1:' + btoa(binary);
+}
+
+export function decodeSyncBundle(rawText) {
+  const txt = String(rawText || '').trim();
+  if (!txt.startsWith('MOTIVSYNC1:')) throw new Error('绑定码格式无效');
+  const binary = atob(txt.slice('MOTIVSYNC1:'.length));
+  const bytes = Uint8Array.from(binary, c => c.charCodeAt(0));
+  const parsed = JSON.parse(new TextDecoder().decode(bytes));
+  if (!parsed || !/^https?:\/\//i.test(parsed.url) || !parsed.anonKey || !parsed.familyKey) {
+    throw new Error('绑定码缺少必要配置字段');
+  }
+  return {
+    url: parsed.url.trim().replace(/\/+$/, ''),
+    anonKey: parsed.anonKey.trim(),
+    familyKey: parsed.familyKey.trim()
+  };
+}
+
+async function cloudFamilyFolder(familyKey) {
+  const bytes = new TextEncoder().encode(String(familyKey || ''));
+  if (globalThis.crypto?.subtle?.digest) {
+    const hash = await globalThis.crypto.subtle.digest('SHA-256', bytes);
+    return Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join('').slice(0, 32);
+  }
+  let acc = 2166136261;
+  for (const b of bytes) acc = Math.imul(acc ^ b, 16777619);
+  return 'fam_' + (acc >>> 0).toString(16).padStart(8, '0');
+}
+
+function cloudHeaders(cfg, extra = {}) {
+  return {
+    apikey: cfg.anonKey,
+    Authorization: 'Bearer ' + cfg.anonKey,
+    ...extra
+  };
+}
+
+async function cloudRpc(cfg, fnName, params) {
+  const resp = await fetch(`${cfg.url}/rest/v1/rpc/${fnName}`, {
+    method: 'POST',
+    headers: cloudHeaders(cfg, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify(params)
+  });
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => '');
+    throw new Error(`云服务请求失败 (${resp.status})${errText ? ': ' + errText.slice(0, 120) : ''}`);
+  }
+  return resp.json();
+}
+
+export async function testCloudSyncConnection(cfg) {
+  try {
+    const res = await cloudRpc(cfg, 'pull_family_state', { p_family_key: cfg.familyKey });
+    return { ok: true, exists: Boolean(res?.exists), serverVersion: Number(res?.version || 0) };
+  } catch (error) {
+    return { ok: false, error: error?.message || '连接失败' };
+  }
+}
+
+export async function uploadRecordingToCloud(cfg, blobEntry, existingPath = '') {
+  if (!isCloudSyncConfigured(cfg) || !(blobEntry?.blob instanceof Blob)) return existingPath || '';
+  const folder = await cloudFamilyFolder(cfg.familyKey);
+  const path = existingPath || `${folder}/${blobEntry.id}`;
+  const resp = await fetch(`${cfg.url}/storage/v1/object/reading-audio/${path}`, {
+    method: 'POST',
+    headers: cloudHeaders(cfg, {
+      'Content-Type': blobEntry.mimeType || blobEntry.blob.type || 'audio/mp4',
+      'x-upsert': 'true'
+    }),
+    body: blobEntry.blob
+  });
+  if (!resp.ok) {
+    throw new Error(`录音上传失败 (${resp.status})`);
+  }
+  return path;
+}
+
+export async function downloadRecordingFromCloud(cfg, remotePath) {
+  if (!isCloudSyncConfigured(cfg) || !remotePath) throw new Error('未配置云同步或录音路径为空');
+  const resp = await fetch(`${cfg.url}/storage/v1/object/reading-audio/${remotePath}`, {
+    method: 'GET',
+    headers: cloudHeaders(cfg)
+  });
+  if (!resp.ok) throw new Error(`录音下载失败 (${resp.status})`);
+  return resp.blob();
+}
+
+export async function deleteRecordingFromCloud(cfg, remotePath) {
+  if (!isCloudSyncConfigured(cfg) || !remotePath) return;
+  await fetch(`${cfg.url}/storage/v1/object/reading-audio/${remotePath}`, {
+    method: 'DELETE',
+    headers: cloudHeaders(cfg)
+  }).catch(() => {});
+}
+
+async function syncPendingAudioUploads(cfg, state, storage) {
+  let uploadedCount = 0;
+  if (!storage?.getMediaBlob) return uploadedCount;
+  for (const child of state.children || []) {
+    for (const task of child.tasks || []) {
+      for (const rec of Object.values(task.recordings || {})) {
+        if (!rec || !rec.blobId || rec.remotePath) continue;
+        const media = await storage.getMediaBlob(rec.blobId).catch(() => null);
+        if (media?.blob instanceof Blob) {
+          try {
+            rec.remotePath = await uploadRecordingToCloud(cfg, {
+              id: rec.blobId,
+              blob: media.blob,
+              mimeType: rec.mimeType || media.mimeType
+            });
+            uploadedCount += 1;
+          } catch {}
+        }
+      }
+    }
+  }
+  return uploadedCount;
+}
+
+export async function performCloudSync({ config, getLocalState, applyMergedState, storage }) {
+  if (!isCloudSyncConfigured(config)) return { ok: false, skipped: true };
+  const deviceId = cloudGetDeviceId();
+  let pullRes = await cloudRpc(config, 'pull_family_state', { p_family_key: config.familyKey });
+  let remoteVersion = Number(pullRes?.version || 0);
+  let remoteRawState = pullRes?.exists && pullRes?.state_json ? pullRes.state_json : null;
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const localState = getLocalState();
+    let mergedState = localState;
+    if (remoteRawState) {
+      const normalizedRemote = readBackupStateWithMeta(remoteRawState).state;
+      mergedState = mergeFamilyStates(localState, normalizedRemote);
+    }
+
+    const uploadedAudioCount = await syncPendingAudioUploads(config, mergedState, storage);
+    const localBeforeJson = JSON.stringify(extractSyncPayload(localState));
+    const mergedPayload = extractSyncPayload(mergedState);
+    const remoteJson = remoteRawState ? JSON.stringify(remoteRawState) : '';
+    const mergedJson = JSON.stringify(mergedPayload);
+
+    if (remoteVersion > 0 && mergedJson === remoteJson) {
+      if (mergedJson !== localBeforeJson) {
+        await applyMergedState(mergedState);
+      }
+      const nextCfg = saveCloudSyncConfig({
+        ...config,
+        serverVersion: remoteVersion,
+        lastSyncAt: new Date().toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' })
+      });
+      return { ok: true, serverVersion: remoteVersion, config: nextCfg, changed: mergedJson !== localBeforeJson, uploadedAudioCount };
+    }
+
+    const pushRes = await cloudRpc(config, 'push_family_state', {
+      p_family_key: config.familyKey,
+      p_expected_version: remoteVersion,
+      p_state_json: mergedPayload,
+      p_device_id: deviceId
+    });
+
+    if (pushRes?.ok) {
+      if (mergedJson !== localBeforeJson) {
+        await applyMergedState(mergedState);
+      }
+      const newVer = Number(pushRes.version || remoteVersion + 1);
+      const nextCfg = saveCloudSyncConfig({
+        ...config,
+        serverVersion: newVer,
+        lastSyncAt: new Date().toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' })
+      });
+      return { ok: true, serverVersion: newVer, config: nextCfg, changed: mergedJson !== localBeforeJson, uploadedAudioCount };
+    }
+
+    remoteVersion = Number(pushRes?.version || remoteVersion);
+    remoteRawState = pushRes?.state_json || remoteRawState;
+  }
+
+  throw new Error('双端并发冲突过多，请稍后重试');
+}

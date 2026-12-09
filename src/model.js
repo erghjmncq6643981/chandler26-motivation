@@ -60,6 +60,8 @@ export function makeInitialChild(name = '小朋友', grade = '小学-1年级', a
     redemptions: [],
     pets: [],
     petLogs: [],
+    tombstones: { tasks: {}, habits: {}, rewards: {} },
+    updatedAt: 0,
     focusConfig: { minutes: 25, totalRounds: 4, rewardPoints: 5 },
     focusStats: { rounds: 0, minutes: 0 }
   };
@@ -69,7 +71,7 @@ export const isParentPin = value => typeof value === 'string' && value.length >=
 const isStoredParentPin = value => isParentPin(value) || (typeof value === 'string' && /^\d{4}$/.test(value));
 
 export function makeParentAccount(name, pin) {
-  return { id: 'p_' + uid(), name, pin };
+  return { id: 'p_' + uid(), name, pin, updatedAt: Date.now() };
 }
 
 export function makeDefaultState(){
@@ -97,6 +99,7 @@ export function makeDefaultState(){
     children: [c1],
     parents: [parent],
     activeParentId: parent.id,
+    tombstones: { children: {}, parents: {} },
     settings: {
       ttsRate: 0.95,
       petSoundEnabled: true
@@ -125,9 +128,12 @@ function normalizeTask(task = {}) {
     status: task.status === 'done' ? 'done' : 'pending',
     ...(typeof task.needRecording === 'boolean' ? { needRecording: task.needRecording } : {}),
     completions: asPlainObject(task.completions),
+    completionMeta: asPlainObject(task.completionMeta),
     awardedPoints: asPlainObject(task.awardedPoints),
     durations: asPlainObject(task.durations),
-    recordings: asPlainObject(task.recordings)
+    recordings: asPlainObject(task.recordings),
+    recordingTombstones: asPlainObject(task.recordingTombstones),
+    updatedAt: asNonNegInt(task.updatedAt, 0, Number.MAX_SAFE_INTEGER)
   };
 }
 
@@ -138,7 +144,10 @@ function normalizeHabit(habit = {}) {
     name: typeof habit.name === 'string' ? habit.name : '',
     emoji: typeof habit.emoji === 'string' && habit.emoji ? habit.emoji : '✨',
     points: asPositiveInt(habit.points, 5, 10000),
-    records: asPlainObject(habit.records)
+    dates: Array.isArray(habit.dates) ? [...new Set(habit.dates.filter(d => typeof d === 'string' && d))] : [],
+    dateMeta: asPlainObject(habit.dateMeta),
+    records: asPlainObject(habit.records),
+    updatedAt: asNonNegInt(habit.updatedAt, 0, Number.MAX_SAFE_INTEGER)
   };
 }
 
@@ -150,7 +159,8 @@ function normalizeReward(reward = {}) {
     icon: typeof reward.icon === 'string' && reward.icon ? reward.icon : '🎁',
     cost: asNonNegInt(reward.cost, 0, 999999),
     category: typeof reward.category === 'string' ? reward.category : '',
-    desc: typeof reward.desc === 'string' ? reward.desc : ''
+    desc: typeof reward.desc === 'string' ? reward.desc : '',
+    updatedAt: asNonNegInt(reward.updatedAt, 0, Number.MAX_SAFE_INTEGER)
   };
 }
 
@@ -163,7 +173,8 @@ function normalizeRedemption(record = {}) {
     icon: typeof record.icon === 'string' && record.icon ? record.icon : '🎁',
     cost: asNonNegInt(record.cost, 0, 999999),
     date: typeof record.date === 'string' && record.date ? record.date : today,
-    status: ['pending', 'used', 'rejected'].includes(record.status) ? record.status : 'pending'
+    status: ['pending', 'used', 'rejected'].includes(record.status) ? record.status : 'pending',
+    updatedAt: asNonNegInt(record.updatedAt, 0, Number.MAX_SAFE_INTEGER)
   };
 }
 
@@ -203,7 +214,8 @@ function normalizePet(pet = {}) {
     unlockedDecor: Array.isArray(pet.unlockedDecor) ? [...new Set(pet.unlockedDecor.filter(x => typeof x === 'string'))] : [],
     equippedDecor: typeof pet.equippedDecor === 'string' ? pet.equippedDecor : '',
     stickers: Array.isArray(pet.stickers) ? [...new Set(pet.stickers.filter(x => typeof x === 'string'))] : [],
-    lastVisitDate: typeof pet.lastVisitDate === 'string' && pet.lastVisitDate ? pet.lastVisitDate : todayStr()
+    lastVisitDate: typeof pet.lastVisitDate === 'string' && pet.lastVisitDate ? pet.lastVisitDate : todayStr(),
+    updatedAt: asNonNegInt(pet.updatedAt, 0, Number.MAX_SAFE_INTEGER)
   };
 }
 
@@ -248,7 +260,13 @@ function normalizeChild(child = {}) {
     redemptions: child.redemptions.map(normalizeRedemption),
     pointLogs: child.pointLogs.map(normalizePointLog),
     pets: child.pets.map(normalizePet),
-    petLogs: child.petLogs.filter(x => x && typeof x === 'object')
+    petLogs: child.petLogs.filter(x => x && typeof x === 'object'),
+    tombstones: {
+      tasks: asPlainObject(child.tombstones?.tasks),
+      habits: asPlainObject(child.tombstones?.habits),
+      rewards: asPlainObject(child.tombstones?.rewards)
+    },
+    updatedAt: asNonNegInt(child.updatedAt, 0, Number.MAX_SAFE_INTEGER)
   };
 }
 
@@ -344,6 +362,10 @@ export function readBackupStateWithMeta(value) {
     activeChildId,
     parents,
     activeParentId,
+    tombstones: {
+      children: asPlainObject(working.tombstones?.children),
+      parents: asPlainObject(working.tombstones?.parents)
+    },
     settings
   };
   return {

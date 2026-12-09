@@ -1,5 +1,5 @@
 const cachePrefix = 'ipad-motivation-';
-const cacheName = cachePrefix + 'f0175e86f7b2335d';
+const cacheName = cachePrefix + 'a819ede111df8bd4';
 const assets = [
   "./icons/icon-192.png",
   "./icons/icon-512.png",
@@ -8,6 +8,7 @@ const assets = [
   "./refresh.html",
   "./refresh.js",
   "./src/app.js",
+  "./src/cloud-sync.js",
   "./src/homework-parser.js",
   "./src/ledger.js",
   "./src/model.js",
@@ -15,6 +16,7 @@ const assets = [
   "./src/points-view.js",
   "./src/shared.js",
   "./src/storage.js",
+  "./src/sync-merge.js",
   "./styles.css"
 ];
 const scope = self.registration.scope;
