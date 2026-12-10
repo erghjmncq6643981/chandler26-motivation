@@ -1,4 +1,6 @@
 import { todayStr, uid } from "./shared.js";
+import { splitPointBalance } from "./ledger.js";
+import { PET_DAILY_EXP_CAP, petLevel } from "./pets.js";
 
 export const CURRENT_SCHEMA_VERSION = 3;
 
@@ -52,7 +54,7 @@ export function makeInitialChild(name = '小朋友', grade = '小学-1年级', a
     preferences: readChildPreferences(),
     petTreats: 2,
     subjects: ['语文', '数学', '英语', '其他'],
-    points: { balance: 0, earned: 0, redeemed: 0, today: 0 },
+    points: { balance: 0, shortfall: 0, earned: 0, redeemed: 0, today: 0 },
     pointLogs: [],
     tasks: [],
     habits: [],
@@ -195,6 +197,19 @@ function normalizePointLog(log = {}) {
 
 function normalizePet(pet = {}) {
   const clampStat = (val, fallback) => Math.max(0, Math.min(100, Math.round(asFiniteNumber(val, fallback))));
+  const exp = asNonNegInt(pet.exp, 0, 9999999);
+  const today = todayStr();
+  const dailyExpDate = typeof pet.dailyExpDate === 'string' && pet.dailyExpDate ? pet.dailyExpDate : today;
+  const dailyExp = dailyExpDate === today ? asNonNegInt(pet.dailyExp, 0, PET_DAILY_EXP_CAP) : 0;
+  const wardrobeUnlocked = Array.isArray(pet.wardrobeUnlocked)
+    ? [...new Set(pet.wardrobeUnlocked.filter(x => typeof x === 'string'))]
+    : (Array.isArray(pet.unlockedWardrobe) ? [...new Set(pet.unlockedWardrobe.filter(x => typeof x === 'string'))] : ['eggcap']);
+  const decorUnlocked = Array.isArray(pet.decorUnlocked)
+    ? [...new Set(pet.decorUnlocked.filter(x => typeof x === 'string'))]
+    : (Array.isArray(pet.unlockedDecor) ? [...new Set(pet.unlockedDecor.filter(x => typeof x === 'string'))] : []);
+  const equippedDecor = Array.isArray(pet.equippedDecor)
+    ? [...new Set(pet.equippedDecor.filter(x => typeof x === 'string'))]
+    : [];
   return {
     ...pet,
     id: typeof pet.id === 'string' && pet.id ? pet.id : 'pet_' + uid(),
@@ -202,19 +217,20 @@ function normalizePet(pet = {}) {
     name: typeof pet.name === 'string' && pet.name ? pet.name : '小伙伴',
     hatched: Boolean(pet.hatched),
     eggTaps: asNonNegInt(pet.eggTaps, 0, 100),
-    level: asPositiveInt(pet.level, 1, 999),
-    exp: asNonNegInt(pet.exp, 0, 9999999),
+    exp,
+    level: petLevel(exp),
+    dailyExpDate,
+    dailyExp,
     hunger: clampStat(pet.hunger, 80),
     energy: clampStat(pet.energy, 80),
     mood: clampStat(pet.mood, 80),
     clean: clampStat(pet.clean, 80),
     affinity: clampStat(pet.affinity, 60),
-    unlockedWardrobe: Array.isArray(pet.unlockedWardrobe) ? [...new Set(pet.unlockedWardrobe.filter(x => typeof x === 'string'))] : [],
-    equippedWardrobe: typeof pet.equippedWardrobe === 'string' ? pet.equippedWardrobe : '',
-    unlockedDecor: Array.isArray(pet.unlockedDecor) ? [...new Set(pet.unlockedDecor.filter(x => typeof x === 'string'))] : [],
-    equippedDecor: typeof pet.equippedDecor === 'string' ? pet.equippedDecor : '',
+    wardrobeUnlocked,
+    decorUnlocked,
+    equippedDecor,
     stickers: Array.isArray(pet.stickers) ? [...new Set(pet.stickers.filter(x => typeof x === 'string'))] : [],
-    lastVisitDate: typeof pet.lastVisitDate === 'string' && pet.lastVisitDate ? pet.lastVisitDate : todayStr(),
+    lastVisitDate: typeof pet.lastVisitDate === 'string' && pet.lastVisitDate ? pet.lastVisitDate : today,
     updatedAt: asNonNegInt(pet.updatedAt, 0, Number.MAX_SAFE_INTEGER)
   };
 }
@@ -228,6 +244,15 @@ function normalizeChild(child = {}) {
   else if (!subjects.includes('其他')) subjects.push('其他');
 
   const pts = asPlainObject(child.points);
+  const pointBalance = splitPointBalance(asFiniteNumber(pts.balance, 0) - Math.max(0, asFiniteNumber(pts.shortfall, 0)));
+  const pointLogs = child.pointLogs.map(normalizePointLog);
+  if (pointBalance.shortfall && !pointLogs.length) {
+    const date = todayStr();
+    pointLogs.push({
+      id: 'legacy-point-shortfall-' + child.id, date, ts: date, type: 'spend', kind: 'spend',
+      amount: pointBalance.shortfall, reason: '旧版积分结转', icon: '↩️'
+    });
+  }
   const cfg = asPlainObject(child.focusConfig);
   const stats = asPlainObject(child.focusStats);
 
@@ -240,7 +265,7 @@ function normalizeChild(child = {}) {
     preferences: readChildPreferences(child.preferences || {}),
     subjects,
     points: {
-      balance: asFiniteNumber(pts.balance, 0),
+      ...pointBalance,
       earned: Math.max(0, asFiniteNumber(pts.earned, 0)),
       redeemed: Math.max(0, asFiniteNumber(pts.redeemed, 0)),
       today: Math.max(0, asFiniteNumber(pts.today, 0))
@@ -258,7 +283,7 @@ function normalizeChild(child = {}) {
     habits: child.habits.map(normalizeHabit),
     rewards: child.rewards.map(normalizeReward),
     redemptions: child.redemptions.map(normalizeRedemption),
-    pointLogs: child.pointLogs.map(normalizePointLog),
+    pointLogs,
     pets: child.pets.map(normalizePet),
     petLogs: child.petLogs.filter(x => x && typeof x === 'object'),
     tombstones: {

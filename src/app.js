@@ -59,7 +59,7 @@ let focusTaskId = '';
 let lotteryTimeout = null;
 let settingsSection = '';
 let preferencesChildId = '';
-let petUiState = { foodTrayOpen: false, bathScrubActive: false, bathScrubCount: 0 };
+let petUiState = { foodTrayOpen: false, bathScrubActive: false, bathScrubCount: 0, lampOn: null, sleeping: false };
 let lastScrubPoint = null;
 const CLOUD_SYNC_LOGS_KEY = 'chandler26-ipad-motivation-pwa:cloud-sync-logs';
 let cloudSyncCfg = loadCloudSyncConfig();
@@ -1474,7 +1474,7 @@ document.addEventListener('click', async e => {
 
   switch(a){
     case 'closemodal': closeModal(); break;
-    case 'gotab': S.tab = v; settingsSection = ''; petUiState = { foodTrayOpen: false, bathScrubActive: false, bathScrubCount: 0 }; saveState(); render(); break;
+    case 'gotab': S.tab = v; settingsSection = ''; petUiState = { ...petUiState, foodTrayOpen: false, bathScrubActive: false, bathScrubCount: 0, sleeping: false }; saveState(); render(); break;
     case 'openchildpicker': openChildPickerModal(); break;
     case 'selectchild': {
       const next = S.children.find(item => item.id === v);
@@ -1576,16 +1576,12 @@ document.addEventListener('click', async e => {
           toast('历史日期已锁定，请联系家长取消');
           break;
         }
-        const awarded = getTaskAwardedPoints(t, S.date);
-        if (child.points.balance < awarded) {
-          toast('积分已使用，无法自助取消，请联系家长处理');
-          break;
-        }
       } else if (S.role !== 'parent') {
         break;
       }
       const pts = uncompleteTask(child, v, S.date);
       if (pts) { saveState(); render(); toast(`已取消完成，扣回 ${pts} 积分`); }
+      else toast('可用积分不足，无法撤销作业完成');
       break;
     }
     case 'deltask': {
@@ -1924,6 +1920,10 @@ document.addEventListener('click', async e => {
       }
       const h = child.habits.find(x=>x.id===v); if(!h) break;
       const idx = h.dates.indexOf(S.date);
+      if (idx >= 0 && !recordPointMutation(child, 'revert_earn', h.points, '取消习惯打卡：'+h.name, h.emoji, { date: S.date })) {
+        toast('可用积分不足，无法取消打卡');
+        break;
+      }
       const nowTs = Date.now();
       h.dateMeta ??= {};
       h.updatedAt = nowTs;
@@ -1931,7 +1931,6 @@ document.addEventListener('click', async e => {
         h.dates.splice(idx, 1);
         h.dateMeta[S.date] = { checked: false, at: nowTs };
         child.petTreats = Math.max(0, (child.petTreats || 0) - 1);
-        recordPointMutation(child, 'revert_earn', h.points, '取消习惯打卡：'+h.name, h.emoji, { date: S.date });
         toast('已取消打卡');
       } else {
         h.dates.push(S.date);
@@ -2192,7 +2191,65 @@ document.addEventListener('click', async e => {
       }
       break;
     }
+    case 'togglepetlamp': {
+      const hr = new Date().getHours();
+      const cur = petUiState.lampOn === null ? (hr >= 19 || hr < 6) : petUiState.lampOn;
+      petUiState.lampOn = !cur;
+      playPetSound('poke', S.settings.petSoundEnabled);
+      render();
+      break;
+    }
+    case 'petwake': {
+      petUiState.sleeping = false;
+      playPetSound('poke', S.settings.petSoundEnabled);
+      render();
+      triggerPetAnimation(child, 'wake');
+      break;
+    }
+    case 'pethotspot': {
+      if(v === 'lamp'){
+        const hr = new Date().getHours();
+        const cur = petUiState.lampOn === null ? (hr >= 19 || hr < 6) : petUiState.lampOn;
+        petUiState.lampOn = !cur;
+        playPetSound('poke', S.settings.petSoundEnabled);
+        render();
+        break;
+      }
+      if(v === 'bed'){
+        if(petUiState.sleeping){
+          petUiState.sleeping = false;
+          playPetSound('poke', S.settings.petSoundEnabled);
+          render();
+          triggerPetAnimation(child, 'wake');
+          break;
+        }
+        const res = performPetAction(child, 'rest');
+        if(!res.ok){ toast(res.msg); break; }
+        petUiState.foodTrayOpen = false;
+        petUiState.bathScrubActive = false;
+        petUiState.sleeping = true;
+        playPetSound(res.leveledUp ? 'levelup' : 'care', S.settings.petSoundEnabled);
+        saveState(); render();
+        triggerPetAnimation(child, 'rest', res.expGain, res.leveledUp, { dailyCapped: res.dailyCapped, freeCompanion: res.freeCompanion });
+        break;
+      }
+      if(v === 'basket'){
+        const res = performPetAction(child, 'play');
+        if(!res.ok){ toast(res.msg); break; }
+        petUiState.foodTrayOpen = false;
+        petUiState.bathScrubActive = false;
+        petUiState.sleeping = false;
+        playPetSound(res.leveledUp ? 'levelup' : 'care', S.settings.petSoundEnabled);
+        saveState(); render();
+        triggerPetAnimation(child, 'play', res.expGain, res.leveledUp, { dailyCapped: res.dailyCapped, freeCompanion: res.freeCompanion });
+        if(res.newSticker) toast(`✨ 寻宝发现新贴纸：${res.newSticker.icon} ${res.newSticker.name}`);
+        else if(res.newlyUnlocked?.length) toast(`🎉 解锁新装扮：${res.newlyUnlocked[0]}`);
+        break;
+      }
+      break;
+    }
     case 'petpoke': {
+      petUiState.sleeping = false;
       const pokeRes = performFreePoke(child);
       playPetSound('poke', S.settings.petSoundEnabled);
       if(pokeRes.affinityGained > 0) saveState();
@@ -2205,6 +2262,7 @@ document.addEventListener('click', async e => {
         const check = canAffordPetAction(child, 'feed');
         if(!check.ok){ toast('口粮与积分都不足，先去完成任务赚口粮吧'); break; }
         petUiState.bathScrubActive = false;
+        petUiState.sleeping = false;
         petUiState.foodTrayOpen = !petUiState.foodTrayOpen;
         render(); break;
       }
@@ -2212,16 +2270,26 @@ document.addEventListener('click', async e => {
         const check = canAffordPetAction(child, 'bath');
         if(!check.ok){ toast('口粮与积分都不足，先去完成任务赚口粮吧'); break; }
         petUiState.foodTrayOpen = false;
+        petUiState.sleeping = false;
         petUiState.bathScrubActive = true;
         petUiState.bathScrubCount = 0;
         render(); toast('用手指在宠物身上滑 3 下搓泡泡吧！'); break;
       }
+      if(v === 'rest' && petUiState.sleeping){
+        petUiState.sleeping = false;
+        playPetSound('poke', S.settings.petSoundEnabled);
+        render();
+        triggerPetAnimation(child, 'wake');
+        break;
+      }
       petUiState.foodTrayOpen = false;
+      petUiState.bathScrubActive = false;
       const res = performPetAction(child, v);
       if(!res.ok){ toast(res.msg); break; }
+      petUiState.sleeping = v === 'rest';
       playPetSound(res.leveledUp ? 'levelup' : 'care', S.settings.petSoundEnabled);
       saveState(); render();
-      triggerPetAnimation(child, v, res.expGain, res.leveledUp);
+      triggerPetAnimation(child, v, res.expGain, res.leveledUp, { dailyCapped: res.dailyCapped, freeCompanion: res.freeCompanion });
       if(res.newSticker) toast(`✨ 寻宝发现新贴纸：${res.newSticker.icon} ${res.newSticker.name}`);
       else if(res.newlyUnlocked?.length) toast(`🎉 解锁新装扮：${res.newlyUnlocked[0]}`);
       break;
@@ -2231,12 +2299,13 @@ document.addEventListener('click', async e => {
       const res = performPetAction(child, 'feed', { foodKey: v });
       if(!res.ok){ toast(res.msg); break; }
       petUiState.foodTrayOpen = false;
+      petUiState.sleeping = false;
       playPetSound(res.leveledUp || res.isFavoriteFood ? 'levelup' : 'care', S.settings.petSoundEnabled);
       saveState(); render();
       const animKind = res.isFavoriteFood ? 'feed_fav' : 'feed';
-      triggerPetAnimation(child, animKind, res.expGain, res.leveledUp, { food: res.food });
+      triggerPetAnimation(child, animKind, res.expGain, res.leveledUp, { food: res.food, dailyCapped: res.dailyCapped });
       if(res.isFavoriteFood){
-        toast(`★ 吃到最爱 ${res.food.name}！+15 EXP`);
+        toast(res.expGain > 0 ? `★ 吃到最爱 ${res.food.name}！+${res.expGain} EXP` : `★ 吃到最爱 ${res.food.name}！（今日成长已满）`);
       } else if(res.newSticker) {
         toast(`✨ 寻宝发现新贴纸：${res.newSticker.icon} ${res.newSticker.name}`);
       }
@@ -2254,7 +2323,7 @@ document.addEventListener('click', async e => {
         if(!res.ok){ render(); toast(res.msg); break; }
         playPetSound(res.leveledUp ? 'levelup' : 'care', S.settings.petSoundEnabled);
         saveState(); render();
-        triggerPetAnimation(child, 'bath', res.expGain, res.leveledUp);
+        triggerPetAnimation(child, 'bath', res.expGain, res.leveledUp, { dailyCapped: res.dailyCapped, freeCompanion: res.freeCompanion });
         if(res.newSticker) toast(`✨ 寻宝发现新贴纸：${res.newSticker.icon} ${res.newSticker.name}`);
       } else {
         render();
@@ -2267,9 +2336,10 @@ document.addEventListener('click', async e => {
       if(!res.ok){ toast(res.msg); break; }
       playPetSound('hatch', S.settings.petSoundEnabled);
       saveState(); render();
-      triggerPetAnimation(child, 'wish', res.exp, res.leveledUp);
+      triggerPetAnimation(child, 'wish', res.exp, res.leveledUp, { dailyCapped: res.dailyCapped });
       const stickerText = res.newSticker ? ` · 获得贴纸 ${res.newSticker.icon}` : '';
-      toast(`🎁 今日心愿达成！+${res.exp} EXP · 🍪 +1 口粮${stickerText}`);
+      const expMsg = res.exp > 0 ? `+${res.exp} EXP · ` : '今日成长已满 · ';
+      toast(`🎁 今日心愿达成！${expMsg}🍪 +1 口粮${stickerText}`);
       break;
     }
     case 'equipwardrobe': {

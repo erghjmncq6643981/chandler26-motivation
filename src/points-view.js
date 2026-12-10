@@ -152,6 +152,7 @@ export function pagePoints(child, state){
       <div class="stat-box"><b>${redeemed}</b><span>已兑积分</span></div>
       <div class="stat-box"><b>${child.points.earned}</b><span>累计积分</span></div>
     </div>
+    ${child.points.shortfall > 0 ? `<p style="margin-top:10px;color:var(--sub);font-size:12px">历史超支 ${child.points.shortfall} 分，将从后续入账积分中抵扣</p>` : ''}
   </div>
   <div class="seg2" style="margin-bottom:14px">
     <button class="${state.pointsSub==='stats'?'on':''}" data-a="pointssub" data-v="stats">📈 积分统计</button>

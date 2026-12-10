@@ -1,4 +1,5 @@
-import { getNetEarnedPoints, getNetSpentPoints } from "./ledger.js";
+import { getNetEarnedPoints, getNetSpentPoints, getPointLedgerBalance, splitPointBalance } from "./ledger.js";
+import { PET_DAILY_EXP_CAP, petLevel } from "./pets.js";
 
 const SYNC_TOMBSTONE_TTL_MS = 60 * 86400000;
 
@@ -197,16 +198,43 @@ function syncMergeHabit(a, b) {
 function syncMergePet(a, b) {
   const newer = (b.updatedAt || 0) > (a.updatedAt || 0) ? b : a;
   const older = newer === a ? b : a;
-  const higherProgress = (b.level || 1) > (a.level || 1) || ((b.level || 1) === (a.level || 1) && (b.exp || 0) >= (a.exp || 0)) ? b : a;
+  const exp = Math.max(a.exp || 0, b.exp || 0);
+  const dateA = typeof a.dailyExpDate === 'string' ? a.dailyExpDate : '';
+  const dateB = typeof b.dailyExpDate === 'string' ? b.dailyExpDate : '';
+  let dailyExpDate = dateA >= dateB ? dateA : dateB;
+  let dailyExp = 0;
+  if (dailyExpDate) {
+    if (dateA === dailyExpDate && dateB === dailyExpDate) {
+      dailyExp = Math.min(PET_DAILY_EXP_CAP, Math.max(a.dailyExp || 0, b.dailyExp || 0));
+    } else if (dateA === dailyExpDate) {
+      dailyExp = Math.min(PET_DAILY_EXP_CAP, a.dailyExp || 0);
+    } else {
+      dailyExp = Math.min(PET_DAILY_EXP_CAP, b.dailyExp || 0);
+    }
+  }
+  const wardrobeUnlocked = [...new Set([
+    ...(a.wardrobeUnlocked || a.unlockedWardrobe || []),
+    ...(b.wardrobeUnlocked || b.unlockedWardrobe || [])
+  ])];
+  const decorUnlocked = [...new Set([
+    ...(a.decorUnlocked || a.unlockedDecor || []),
+    ...(b.decorUnlocked || b.unlockedDecor || [])
+  ])];
+  const equippedDecor = Array.isArray(newer.equippedDecor)
+    ? newer.equippedDecor
+    : (Array.isArray(older.equippedDecor) ? older.equippedDecor : []);
   return {
     ...older,
     ...newer,
     hatched: Boolean(a.hatched || b.hatched),
     eggTaps: Math.max(a.eggTaps || 0, b.eggTaps || 0),
-    level: higherProgress.level,
-    exp: higherProgress.exp,
-    unlockedWardrobe: [...new Set([...(a.unlockedWardrobe || []), ...(b.unlockedWardrobe || [])])],
-    unlockedDecor: [...new Set([...(a.unlockedDecor || []), ...(b.unlockedDecor || [])])],
+    exp,
+    level: petLevel(exp),
+    dailyExpDate,
+    dailyExp,
+    wardrobeUnlocked,
+    decorUnlocked,
+    equippedDecor,
     stickers: [...new Set([...(a.stickers || []), ...(b.stickers || [])])],
     updatedAt: Math.max(a.updatedAt || 0, b.updatedAt || 0)
   };
@@ -252,7 +280,7 @@ export function recalculateChildPoints(child) {
     earned,
     spent,
     redeemed: Math.max(redeemedFromOrders, child.points?.redeemed || 0),
-    balance: earned - spent
+    ...splitPointBalance(getPointLedgerBalance(child))
   };
   return child;
 }
@@ -326,7 +354,7 @@ function syncIsPristineChild(child) {
     return false;
   }
   const pts = child.points || {};
-  if ((pts.balance || 0) !== 0 || (pts.earned || 0) !== 0 || (pts.redeemed || 0) !== 0) return false;
+  if (pts.balance || pts.shortfall || pts.earned || pts.redeemed) return false;
   if ((child.focusStats?.rounds || 0) !== 0 || (child.focusStats?.minutes || 0) !== 0) return false;
   const tombstones = child.tombstones || {};
   if (

@@ -44,13 +44,149 @@ export const PET_STICKERS = [
   { key:'trophy',   name:'全能小奖杯', icon:'🏆' }
 ];
 
-function petLevel(exp){ return Math.min(30, 1 + Math.floor((exp||0)/100)); }
+export const PET_MAX_LEVEL = 30;
+export const PET_DAILY_EXP_CAP = 100;
+const PET_FREE_WHEN_CAPPED = new Set(['bath', 'play', 'study', 'rest', 'hug']);
+
+// 1 年期非线性成长经验表（Lv.1 → Lv.30 总计 25,300 EXP，按日均 70–80 EXP 约陪伴 315–360 活跃天）
+const PET_LEVEL_STEPS = [
+  100, 130, 160, 190,
+  240, 280, 320, 360, 400,
+  460, 520, 580, 640, 700, 760,
+  840, 920, 1000, 1080, 1160, 1240, 1320, 1400,
+  1500, 1600, 1700, 1800, 1900, 2000
+];
+export const PET_LEVEL_THRESHOLDS = PET_LEVEL_STEPS.reduce((acc, step) => {
+  acc.push(acc[acc.length - 1] + step);
+  return acc;
+}, [0]);
+
+export function petLevel(exp){
+  const v = Math.max(0, Number(exp) || 0);
+  let lv = 1;
+  for(let i = 1; i < PET_LEVEL_THRESHOLDS.length; i++){
+    if(v >= PET_LEVEL_THRESHOLDS[i]) lv = i + 1;
+    else break;
+  }
+  return Math.min(PET_MAX_LEVEL, lv);
+}
+
+export function getPetLevelProgress(exp){
+  const currentExp = Math.max(0, Math.round(Number(exp) || 0));
+  const level = petLevel(currentExp);
+  const isMax = level >= PET_MAX_LEVEL;
+  const levelStartExp = PET_LEVEL_THRESHOLDS[level - 1];
+  const nextLevelExp = isMax ? PET_LEVEL_THRESHOLDS[PET_MAX_LEVEL - 1] : PET_LEVEL_THRESHOLDS[level];
+  const levelSpan = isMax ? 0 : Math.max(1, nextLevelExp - levelStartExp);
+  const inLevelExp = isMax ? 0 : Math.max(0, currentExp - levelStartExp);
+  const pct = isMax ? 100 : Math.max(0, Math.min(100, Math.round((inLevelExp / levelSpan) * 100)));
+  return { level, currentExp, levelStartExp, nextLevelExp, inLevelExp, levelSpan, pct, isMax };
+}
+
+export function getPetDailyExpState(pet, today = todayStr()){
+  const earned = pet && pet.dailyExpDate === today ? Math.max(0, Math.min(PET_DAILY_EXP_CAP, Math.round(Number(pet.dailyExp) || 0))) : 0;
+  const remaining = Math.max(0, PET_DAILY_EXP_CAP - earned);
+  return { date: today, earned, cap: PET_DAILY_EXP_CAP, remaining, isFull: remaining <= 0 };
+}
+
 function petStage(lv){
   if(lv>=30) return {name:'大师期',acc:'金色星环',idx:4};
   if(lv>=16) return {name:'成年期',acc:'小皇冠',idx:3};
-  if(lv>=6) return {name:'少年期',acc:'陪学眼镜',idx:2};
+  if(lv>=8) return {name:'成长期',acc:'立耳少年',idx:2};
   if(lv>=2) return {name:'幼崽期',acc:'红领结',idx:1};
   return {name:'新生儿',acc:'小蛋壳',idx:0};
+}
+
+const PET_SHIBA_SPRITES = {
+  lv1:  { src:'./assets/pets/shiba-lv1.webp',  width:1024, height:1024, frames:{ stand:[116,74,297,390], bow:[569,132,403,332], run:[42,585,428,352], sleep:[572,682,383,243] } },
+  lv6:  { src:'./assets/pets/shiba-lv6.webp',  width:1024, height:1024, frames:{ stand:[89,62,329,387],  bow:[559,110,419,335], run:[36,587,442,338], sleep:[578,650,369,243] } },
+  lv12: { src:'./assets/pets/shiba-lv12.webp', width:1024, height:1024, frames:{ stand:[68,46,333,419],  bow:[551,100,430,360], run:[38,569,442,375], sleep:[569,687,383,231] } }
+};
+
+const PET_ILLUST_PROPS_SVG = {
+  ball: `<svg viewBox="0 0 64 64" aria-hidden="true">
+    <defs><radialGradient id="piBallG" cx="35%" cy="28%" r="70%"><stop offset="0%" stop-color="#f3f5be"/><stop offset="48%" stop-color="#a8be6d"/><stop offset="100%" stop-color="#6a8347"/></radialGradient></defs>
+    <circle cx="32" cy="32" r="28" fill="url(#piBallG)" stroke="#5c723c" stroke-width="2"/>
+    <path d="M12 18 Q26 32 12 46" fill="none" stroke="#f7f5e1" stroke-width="3.2" stroke-linecap="round" opacity=".88"/>
+    <path d="M52 18 Q38 32 52 46" fill="none" stroke="#f7f5e1" stroke-width="3.2" stroke-linecap="round" opacity=".88"/>
+    <ellipse cx="24" cy="20" rx="6" ry="3.5" transform="rotate(-25 24 20)" fill="#fff" opacity=".32"/>
+  </svg>`,
+  book: `<svg viewBox="0 0 120 76" aria-hidden="true">
+    <path d="M8 58 Q34 51 60 58 Q86 51 112 58 L108 66 Q84 60 60 66 Q36 60 12 66 Z" fill="#9a683e"/>
+    <path d="M11 20 Q36 12 60 22 L60 59 Q36 50 11 58 Z" fill="#fff6e0" stroke="#c89e6b" stroke-width="2.2" stroke-linejoin="round"/>
+    <path d="M109 20 Q84 12 60 22 L60 59 Q84 50 109 58 Z" fill="#fdf0d0" stroke="#c89e6b" stroke-width="2.2" stroke-linejoin="round"/>
+    <g stroke="#d2b184" stroke-width="2" stroke-linecap="round" opacity=".75">
+      <path d="M21 28 Q37 24 51 29"/><path d="M21 36 Q37 32 51 37"/><path d="M21 44 Q35 41 47 45"/>
+      <path d="M69 29 Q83 24 99 28"/><path d="M69 37 Q83 32 99 36"/><path d="M69 45 Q81 41 94 44"/>
+    </g>
+    <circle cx="84" cy="49" r="3.5" fill="#f4b154" opacity=".65"/>
+  </svg>`,
+  bowl: `<svg viewBox="0 0 120 76" aria-hidden="true">
+    <defs><linearGradient id="piBowlG" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#fff4e0"/><stop offset="100%" stop-color="#e3b685"/></linearGradient></defs>
+    <g class="bowl-treat">
+      <path d="M40 31 C35 28 35 21 41 21 C44 21 46 23 47 25 L73 25 C74 23 76 21 79 21 C85 21 85 28 80 31 C85 34 85 41 79 41 C76 41 74 39 73 37 L47 37 C46 39 44 41 41 41 C35 41 35 34 40 31 Z" fill="#fff7e6" stroke="#c9955c" stroke-width="2.4" stroke-linejoin="round"/>
+    </g>
+    <ellipse cx="60" cy="36" rx="44" ry="12" fill="#d9a574" stroke="#9e6b3f" stroke-width="2.4"/>
+    <ellipse cx="60" cy="37" rx="37" ry="8" fill="#a87042" opacity=".45"/>
+    <path d="M16 36 L24 62 Q60 72 96 62 L104 36 Q60 48 16 36 Z" fill="url(#piBowlG)" stroke="#9e6b3f" stroke-width="2.4" stroke-linejoin="round"/>
+    <g fill="#c97b3e" opacity=".75">
+      <circle cx="60" cy="56" r="4.2"/><circle cx="53.5" cy="50.5" r="2.2"/><circle cx="60" cy="48.5" r="2.2"/><circle cx="66.5" cy="50.5" r="2.2"/>
+    </g>
+  </svg>`
+};
+
+function getShibaVisualGrowth(level){
+  const lv = Math.max(1, Math.min(PET_MAX_LEVEL, Number(level) || 1));
+  if(lv < 8){
+    const fraction = (lv - 1) / 7;
+    return { art:'lv1', fraction, volume: 1 + 0.6 * fraction };
+  }
+  if(lv < 16){
+    const fraction = (lv - 8) / 8;
+    return { art:'lv6', fraction, volume: 1.6 + 0.9 * fraction };
+  }
+  const fraction = (lv - 16) / 14;
+  return { art:'lv12', fraction, volume: 2.5 + 0.35 * fraction };
+}
+
+function getShibaSpriteStyle(level, pose = 'idle', facing = 1){
+  const growth = getShibaVisualGrowth(level);
+  const img = PET_SHIBA_SPRITES[growth.art];
+  const poseName = { sleep:'sleep', chase:'run', bedtime:'run', bow:'bow', eat:'bow', study:'bow' }[pose] || 'stand';
+  const [x, y, w, h] = img.frames[poseName];
+  const bgSize = `${(img.width / w * 100).toFixed(3)}% ${(img.height / h * 100).toFixed(3)}%`;
+  const bgPos = `${(x / (img.width - w) * 100).toFixed(3)}% ${(y / (img.height - h) * 100).toFixed(3)}%`;
+  const aspect = (w / h / (1 + growth.fraction * 0.045)).toFixed(4);
+  const furLight = (1 - growth.fraction * 0.032).toFixed(4);
+  const furSat = (1 + growth.fraction * 0.1).toFixed(4);
+  const baseSize = 31 * Math.cbrt(growth.volume);
+  return {
+    growth,
+    baseSize,
+    style: `background-image:url(${img.src});background-size:${bgSize};background-position:${bgPos};--sprite-aspect:${aspect};--pet-facing:${facing};--fur-light:${furLight};--fur-saturation:${furSat}`
+  };
+}
+
+function grantPetExp(pet, rawAmount, today = todayStr()){
+  ensurePetState(pet, today);
+  const oldLevel = petLevel(pet.exp);
+  const oldStage = petStage(oldLevel).idx;
+  const remaining = Math.max(0, PET_DAILY_EXP_CAP - (pet.dailyExp || 0));
+  const actual = Math.min(Math.max(0, Math.round(rawAmount || 0)), remaining);
+  pet.exp = (pet.exp || 0) + actual;
+  pet.dailyExp = (pet.dailyExp || 0) + actual;
+  pet.dailyExpDate = today;
+  pet.level = petLevel(pet.exp);
+  const newStage = petStage(pet.level).idx;
+  return {
+    actual,
+    capped: actual < (rawAmount || 0),
+    dailyFull: pet.dailyExp >= PET_DAILY_EXP_CAP,
+    oldLevel,
+    newLevel: pet.level,
+    leveledUp: pet.level > oldLevel,
+    stageChanged: newStage > oldStage
+  };
 }
 
 export const PET_ACTIONS = [
@@ -78,6 +214,14 @@ function countChildHabitChecks(child) {
 function ensurePetState(pet, today = todayStr()) {
   if (!pet) return pet;
   if (pet.hatched === undefined) pet.hatched = true;
+  pet.exp = Math.max(0, Math.round(Number(pet.exp) || 0));
+  pet.level = petLevel(pet.exp);
+  if (pet.dailyExpDate !== today) {
+    pet.dailyExpDate = today;
+    pet.dailyExp = 0;
+  } else {
+    pet.dailyExp = Math.max(0, Math.min(PET_DAILY_EXP_CAP, Math.round(Number(pet.dailyExp) || 0)));
+  }
   if (!Array.isArray(pet.wardrobeUnlocked)) pet.wardrobeUnlocked = ['eggcap'];
   if (!pet.wardrobeUnlocked.includes('eggcap')) pet.wardrobeUnlocked.push('eggcap');
   if (pet.equippedHat === undefined) pet.equippedHat = (pet.level || 1) >= 16 ? 'crown' : ((pet.level || 1) === 1 ? 'eggcap' : '');
@@ -97,9 +241,9 @@ function ensurePetState(pet, today = todayStr()) {
   return pet;
 }
 
-export function syncPetUnlocks(child, pet) {
+export function syncPetUnlocks(child, pet, today = todayStr()) {
   if (!child || !pet) return [];
-  ensurePetState(pet);
+  ensurePetState(pet, today);
   const doneTasks = countChildCompletedTasks(child);
   const focusRounds = child.focusStats?.rounds || 0;
   const habitChecks = countChildHabitChecks(child);
@@ -340,7 +484,8 @@ export function startPetAdoption(child, speciesKey='shiba', name='小达'){
     id: pid, species: sp.key, name: cleanName, emoji: sp.icon,
     hatched: false, eggTaps: 0,
     hunger: 65, mood: 80, clean: 80, energy: 80, affinity: 70,
-    exp: 0, level: 1, adoptedAt: todayStr(0), totalFeed: 0, streak: 1, studyCount: 0,
+    exp: 0, level: 1, dailyExpDate: todayStr(0), dailyExp: 0,
+    adoptedAt: todayStr(0), totalFeed: 0, streak: 1, studyCount: 0,
     lastVisitDate: todayStr(0),
     wardrobeUnlocked: ['eggcap'], equippedHat: 'eggcap', equippedNeck: '', equippedEyes: '',
     decorUnlocked: [], equippedDecor: [], stickers: [],
@@ -368,39 +513,48 @@ export function tapHatchEgg(child){
   return { ok:true, hatchedNow:false, taps:pet.eggTaps };
 }
 
-export function canAffordPetAction(child, actionKey) {
+export function canAffordPetAction(child, actionKey, today = todayStr()) {
   const act = PET_ACTIONS.find(x => x.key === actionKey);
-  if (!act) return { ok: false, useTreats: false, costText: '' };
+  if (!act) return { ok: false, useTreats: false, freeCompanion: false, costText: '' };
+  const pet = child?.pets?.[0];
+  const dailyState = getPetDailyExpState(pet, today);
+  if (dailyState.isFull && PET_FREE_WHEN_CAPPED.has(actionKey)) {
+    return { ok: true, useTreats: false, freeCompanion: true, costText: '免费陪伴' };
+  }
   const treats = child.petTreats || 0;
-  if (treats >= act.treatCost) return { ok: true, useTreats: true, costText: `🍪 ${act.treatCost}口粮` };
-  if (child.points.balance >= act.cost) return { ok: true, useTreats: false, costText: `◈ ${act.cost}积分` };
-  return { ok: false, useTreats: false, costText: `🍪 ${act.treatCost}口粮 / ◈ ${act.cost}积分` };
+  if (treats >= act.treatCost) return { ok: true, useTreats: true, freeCompanion: false, costText: `🍪 ${act.treatCost}口粮` };
+  if (child.points.balance >= act.cost) return { ok: true, useTreats: false, freeCompanion: false, costText: `◈ ${act.cost}积分` };
+  return { ok: false, useTreats: false, freeCompanion: false, costText: `🍪 ${act.treatCost}口粮 / ◈ ${act.cost}积分` };
 }
 
 export function performPetAction(child, actionKey, options = {}){
   const pet = child.pets[0], act = PET_ACTIONS.find(x=>x.key===actionKey);
   if(!pet || pet.hatched === false || !act) return { ok:false, msg:'暂无可互动宠物' };
-  const today = todayStr(0);
+  const today = options.today || todayStr(0);
   ensurePetState(pet, today);
+  const dailyBefore = getPetDailyExpState(pet, today);
+  const freeCompanion = dailyBefore.isFull && PET_FREE_WHEN_CAPPED.has(actionKey);
 
   let usedTreats = false;
-  if((child.petTreats || 0) >= act.treatCost){
-    child.petTreats -= act.treatCost;
-    usedTreats = true;
-  } else if(child.points.balance >= act.cost){
-    recordPointMutation(child, 'spend', act.cost, '宠物照顾：'+act.name, act.icon);
-  } else {
-    return { ok:false, msg:`口粮与积分都不足（需 ${act.treatCost} 口粮或 ${act.cost} 积分）` };
+  if(!freeCompanion){
+    if((child.petTreats || 0) >= act.treatCost){
+      child.petTreats -= act.treatCost;
+      usedTreats = true;
+    } else if(child.points.balance >= act.cost){
+      recordPointMutation(child, 'spend', act.cost, '宠物照顾：'+act.name, act.icon);
+    } else {
+      return { ok:false, msg:`口粮与积分都不足（需 ${act.treatCost} 口粮或 ${act.cost} 积分）` };
+    }
   }
 
-  let expGain = act.exp;
+  let rawExpGain = act.exp;
   let isFavoriteFood = false;
   let food = null;
   if(actionKey === 'feed' && options.foodKey && PET_FOODS[options.foodKey]){
     food = PET_FOODS[options.foodKey];
     if(food.favOf === pet.species){
       isFavoriteFood = true;
-      expGain += 5;
+      rawExpGain += 5;
       pet.mood = Math.min(100, (pet.mood ?? 80) + 10);
       pet.favFoodDiscovered = true;
     }
@@ -408,11 +562,7 @@ export function performPetAction(child, actionKey, options = {}){
 
   pet[act.stat] = Math.min(100, (pet[act.stat] ?? 60) + act.val);
   if(act.key === 'play') pet.energy = Math.max(20, (pet.energy ?? 80) - 5);
-  const oldLevel = pet.level || 1;
-  const oldStage = petStage(oldLevel).idx;
-  pet.exp = (pet.exp || 0) + expGain;
-  pet.level = petLevel(pet.exp);
-  const newStage = petStage(pet.level).idx;
+  const expRes = grantPetExp(pet, rawExpGain, today);
   pet.totalFeed = (pet.totalFeed || 0) + 1;
   if(act.key === 'study') pet.studyCount = (pet.studyCount || 0) + 1;
 
@@ -428,15 +578,18 @@ export function performPetAction(child, actionKey, options = {}){
     }
   }
 
-  const newlyUnlocked = syncPetUnlocks(child, pet);
+  const newlyUnlocked = syncPetUnlocks(child, pet, today);
   const titleSuffix = food ? `（${food.name}${isFavoriteFood ? '·最爱!' : ''}）` : '';
-  child.petLogs.unshift({ id:uid(), petId:pet.id, icon:food?food.icon:act.icon, title:act.name + titleSuffix + ' · 状态提升', exp:expGain, ts:nowStamp() });
+  const logDesc = freeCompanion ? ' · 免费陪伴互动' : ' · 状态提升';
+  child.petLogs.unshift({ id:uid(), petId:pet.id, icon:food?food.icon:act.icon, title:act.name + titleSuffix + logDesc, exp:expRes.actual, ts:nowStamp() });
   const nowTs = Date.now();
   pet.updatedAt = nowTs;
   child.updatedAt = nowTs;
   return {
-    ok:true, action:act, usedTreats, expGain, isFavoriteFood, food, newSticker, newlyUnlocked,
-    oldLevel, newLevel:pet.level, leveledUp:pet.level > oldLevel, stageChanged:newStage > oldStage
+    ok:true, action:act, usedTreats, freeCompanion,
+    expGain:expRes.actual, rawExpGain, dailyCapped:expRes.capped, dailyFull:expRes.dailyFull,
+    isFavoriteFood, food, newSticker, newlyUnlocked,
+    oldLevel:expRes.oldLevel, newLevel:expRes.newLevel, leveledUp:expRes.leveledUp, stageChanged:expRes.stageChanged
   };
 }
 
@@ -497,9 +650,7 @@ export function claimDailyWish(child, today = todayStr()){
   if(!status.ready || status.claimed) return { ok:false, msg:'今日心愿尚未达成或已领取' };
 
   pet.dailyWish.claimed = true;
-  const oldLevel = pet.level || 1;
-  pet.exp = (pet.exp || 0) + 25;
-  pet.level = petLevel(pet.exp);
+  const expRes = grantPetExp(pet, 25, today);
   child.petTreats = (child.petTreats || 0) + 1;
 
   let newSticker = null;
@@ -508,24 +659,22 @@ export function claimDailyWish(child, today = todayStr()){
     pet.stickers.push(nextSticker.key);
     newSticker = nextSticker;
   }
-  const newlyUnlocked = syncPetUnlocks(child, pet);
-  child.petLogs.unshift({ id:uid(), petId:pet.id, icon:'🎁', title:'达成今日心愿：'+status.title, exp:25, ts:nowStamp() });
-  return { ok:true, exp:25, newSticker, newlyUnlocked, leveledUp: pet.level > oldLevel, newLevel: pet.level };
+  const newlyUnlocked = syncPetUnlocks(child, pet, today);
+  child.petLogs.unshift({ id:uid(), petId:pet.id, icon:'🎁', title:'达成今日心愿：'+status.title, exp:expRes.actual, ts:nowStamp() });
+  return { ok:true, exp:expRes.actual, dailyCapped:expRes.capped, newSticker, newlyUnlocked, leveledUp:expRes.leveledUp, newLevel:expRes.newLevel };
 }
 
-export function awardPetFocusBonus(child){
+export function awardPetFocusBonus(child, today = todayStr()){
   child.petTreats = (child.petTreats || 0) + 1;
   const pet = child.pets?.[0];
   if(!pet || pet.hatched === false) return { hasPet:false, leveledUp:false, newlyUnlocked:[] };
-  ensurePetState(pet);
-  const oldLevel = pet.level || 1;
-  pet.exp = (pet.exp || 0) + 10;
-  pet.level = petLevel(pet.exp);
+  ensurePetState(pet, today);
+  const expRes = grantPetExp(pet, 10, today);
   pet.affinity = Math.min(100, (pet.affinity ?? 70) + 8);
   pet.studyCount = (pet.studyCount || 0) + 1;
-  const newlyUnlocked = syncPetUnlocks(child, pet);
-  child.petLogs.unshift({ id:uid(), petId:pet.id, icon:'🍅', title:'番茄专注陪学联动', exp:10, ts:nowStamp() });
-  return { hasPet:true, leveledUp: pet.level > oldLevel, newLevel: pet.level, newlyUnlocked };
+  const newlyUnlocked = syncPetUnlocks(child, pet, today);
+  child.petLogs.unshift({ id:uid(), petId:pet.id, icon:'🍅', title:'番茄专注陪学联动', exp:expRes.actual, ts:nowStamp() });
+  return { hasPet:true, exp:expRes.actual, dailyCapped:expRes.capped, leveledUp:expRes.leveledUp, newLevel:expRes.newLevel, newlyUnlocked };
 }
 
 export function renderFocusPetCompanion(child, running){
@@ -575,6 +724,50 @@ export function spawnScrubBubble(xPct = 50, yPct = 50){
 }
 
 let _petResetTimer = null;
+let _petChoreoTimers = [];
+let _petPokeCombo = 0;
+let _petLastPokeTs = 0;
+let _petBallLeft = false;
+
+function clearPetChoreoTimers(){
+  clearTimeout(_petResetTimer);
+  _petResetTimer = null;
+  _petChoreoTimers.forEach(t => clearTimeout(t));
+  _petChoreoTimers = [];
+}
+
+function schedulePetStep(delay, fn){
+  const t = setTimeout(fn, delay);
+  _petChoreoTimers.push(t);
+  return t;
+}
+
+function applyShibaStageVisual(stage, pet, opts = {}){
+  if(!stage || !pet) return;
+  const actor = stage.querySelector('#petActor');
+  const sprite = actor?.querySelector('.pet-illust-sprite');
+  if(!actor || !sprite) return;
+  const scene = opts.scene || stage.dataset.scene || 'home';
+  const pose = opts.pose || 'idle';
+  const facing = opts.facing ?? 1;
+  const x = opts.x ?? 50;
+  const y = opts.y ?? 83;
+  const sp = getShibaSpriteStyle(pet.level, pose, facing);
+  const byBed = pose === 'bedtime' || pose === 'sleep';
+  const size = byBed ? sp.baseSize * 0.56 : sp.baseSize;
+  stage.dataset.scene = scene;
+  if(opts.wash !== undefined) stage.dataset.wash = String(opts.wash);
+  if(opts.feed !== undefined) stage.dataset.feed = String(opts.feed);
+  if(opts.ball !== undefined) stage.dataset.ball = opts.ball;
+  stage.dataset.pose = '';
+  sprite.setAttribute('style', sp.style);
+  void stage.offsetWidth;
+  stage.dataset.pose = pose;
+  stage.style.setProperty('--pet-x', `${x}%`);
+  stage.style.setProperty('--pet-y', `${y}%`);
+  stage.style.setProperty('--pet-size', `${size.toFixed(2)}%`);
+}
+
 export function triggerPetAnimation(child, kind, expGain=0, leveledUp=false, extra={}){
   const actor = $('#petActor'), layer = $('#petFxLayer'), card = $('#petStageCard'), bubble = $('#petBubble');
   if(!actor || !layer) return;
@@ -582,7 +775,164 @@ export function triggerPetAnimation(child, kind, expGain=0, leveledUp=false, ext
   const score = Math.round((pet.hunger + pet.mood + pet.clean + pet.energy + pet.affinity) / 5);
   const mood = getPetMood(pet, score);
 
-  clearTimeout(_petResetTimer);
+  clearPetChoreoTimers();
+
+  const illustStage = $('#petIllustStage');
+  if(illustStage && pet.species === 'shiba' && pet.hatched !== false && kind !== 'egg' && kind !== 'hatch'){
+    const expBadge = expGain > 0
+      ? (kind === 'feed_fav' ? `最爱 +${expGain} EXP` : `+${expGain} EXP`)
+      : (extra.dailyCapped ? '今日成长已满' : '');
+    const setBubble = text => { if(bubble && text) bubble.textContent = text; };
+
+    if(kind === 'poke'){
+      const now = Date.now();
+      _petPokeCombo = (now - _petLastPokeTs < 3200) ? Math.min(3, _petPokeCombo + 1) : 1;
+      _petLastPokeTs = now;
+      applyShibaStageVisual(illustStage, pet, { scene:'home', pose:'greet', x:50, y:83, facing:1, feed:0, wash:0 });
+      const lines = [
+        '嘿嘿，摸摸头好舒服，今天学习元气满满！',
+        '被连着摸头啦，尾巴都快摇成风车了～',
+        '最喜欢和你在一起了 ♥'
+      ];
+      setBubble(lines[_petPokeCombo - 1]);
+      const pts = [{ cls:'fx-heart', text:'♥', style:{ left:'56%', top:'38%', color:'#ff7b93' } }];
+      if(_petPokeCombo >= 2) pts.push({ cls:'fx-heart', text:'♥', style:{ left:'43%', top:'34%', color:'#ff7b93' } });
+      if(_petPokeCombo >= 3) pts.push({ cls:'fx-star', text:'✦', style:{ left:'50%', top:'28%' } });
+      spawnParticles(layer, pts);
+      schedulePetStep(620, () => {
+        const s = $('#petIllustStage');
+        if(s) applyShibaStageVisual(s, pet, { scene:'home', pose:'idle', x:50, y:83, facing:1 });
+      });
+    } else if(kind === 'feed' || kind === 'feed_fav'){
+      applyShibaStageVisual(illustStage, pet, { scene:'feed', pose:'eat', x:45, y:83, facing:1, feed:1, wash:0 });
+      setBubble(kind === 'feed_fav'
+        ? `哇！！这是我最爱的${extra.food?.name || '肉骨头'} ★ ★`
+        : `咔嚓咔嚓！谢谢你的${extra.food?.name || '美味食物'}`);
+      const pts = [{ cls:'fx-star', text:'✦', style:{ left:'60%', top:'54%' } }];
+      if(expBadge) pts.push({ cls:'fx-exp', text:expBadge, style:{ left:'50%', top:'24%' } });
+      spawnParticles(layer, pts);
+      schedulePetStep(700, () => {
+        const s = $('#petIllustStage');
+        if(!s) return;
+        applyShibaStageVisual(s, pet, { scene:'feed', pose:'eat', x:45, y:83, facing:1, feed:2 });
+        spawnParticles($('#petFxLayer'), [{ cls:'fx-heart', text:'♥', style:{ left:'52%', top:'40%', color:'#ff7b93' } }]);
+        schedulePetStep(650, () => {
+          const s2 = $('#petIllustStage');
+          if(!s2) return;
+          applyShibaStageVisual(s2, pet, { scene:'feed', pose:'greet', x:43, y:83, facing:1, feed:0 });
+          if(kind === 'feed_fav'){
+            spawnParticles($('#petFxLayer'), [
+              { cls:'fx-star', text:'★', style:{ left:'42%', top:'32%' } },
+              { cls:'fx-star', text:'★', style:{ left:'58%', top:'32%' } }
+            ]);
+          }
+          schedulePetStep(700, () => {
+            const s3 = $('#petIllustStage');
+            if(s3) applyShibaStageVisual(s3, pet, { scene:'home', pose:'idle', x:50, y:83, facing:1, feed:0 });
+          });
+        });
+      });
+    } else if(kind === 'play'){
+      _petBallLeft = !_petBallLeft;
+      const facing = _petBallLeft ? -1 : 1;
+      const ballSide = _petBallLeft ? 'left' : 'right';
+      applyShibaStageVisual(illustStage, pet, { scene:'play', pose:'bow', x:46, y:83, facing, ball:ballSide, feed:0, wash:0 });
+      setBubble('小柴犬压低前爪，盯住滚动的小球！');
+      if(expBadge) spawnParticles(layer, [{ cls:'fx-exp', text:expBadge, style:{ left:'50%', top:'24%' } }]);
+      schedulePetStep(280, () => {
+        const s = $('#petIllustStage');
+        if(!s) return;
+        const targetX = _petBallLeft ? 35 : 64;
+        applyShibaStageVisual(s, pet, { scene:'play', pose:'chase', x:targetX, y:83, facing, ball:ballSide });
+        setBubble('沿着地毯飞奔追球啦！🎾');
+        schedulePetStep(620, () => {
+          const s2 = $('#petIllustStage');
+          if(!s2) return;
+          applyShibaStageVisual(s2, pet, { scene:'play', pose:'idle', x:targetX, y:83, facing, ball:ballSide });
+          setBubble('追到小球啦！真开心 ✦');
+          spawnParticles($('#petFxLayer'), [{ cls:'fx-star', text:'✦', style:{ left:`${targetX}%`, top:'40%' } }]);
+        });
+      });
+    } else if(kind === 'bath'){
+      applyShibaStageVisual(illustStage, pet, { scene:'bath', pose:'rinse', x:50, y:82, facing:1, wash:0, feed:0 });
+      setBubble('哗啦啦，泡沫冲干净啦～');
+      const drops = [[44,46],[48,58],[53,48],[57,60],[61,50],[64,62]].map(([x,y]) => ({
+        cls:'fx-water-drop', style:{ left:`${x}%`, top:`${y}%` }
+      }));
+      if(expBadge) drops.push({ cls:'fx-exp', text:expBadge, style:{ left:'50%', top:'24%' } });
+      spawnParticles(layer, drops);
+      schedulePetStep(680, () => {
+        const s = $('#petIllustStage');
+        if(!s) return;
+        applyShibaStageVisual(s, pet, { scene:'bath', pose:'dry', x:50, y:82, facing:1, wash:0 });
+        setBubble('洗好啦！小柴犬甩了甩蓬松的毛 ✨');
+        spawnParticles($('#petFxLayer'), [
+          { cls:'fx-star', text:'✦', style:{ left:'42%', top:'38%' } },
+          { cls:'fx-star', text:'✦', style:{ left:'58%', top:'36%' } }
+        ]);
+        schedulePetStep(1100, () => {
+          const s2 = $('#petIllustStage');
+          if(s2) applyShibaStageVisual(s2, pet, { scene:'home', pose:'idle', x:50, y:83, facing:1, wash:0 });
+        });
+      });
+    } else if(kind === 'rest'){
+      applyShibaStageVisual(illustStage, pet, { scene:'sleep', pose:'bedtime', x:18, y:54.5, facing:-1, feed:0, wash:0 });
+      setBubble('哒哒哒小跑回温暖的小窝…');
+      if(expBadge) spawnParticles(layer, [{ cls:'fx-exp', text:expBadge, style:{ left:'50%', top:'24%' } }]);
+      schedulePetStep(580, () => {
+        const s = $('#petIllustStage');
+        if(!s) return;
+        applyShibaStageVisual(s, pet, { scene:'sleep', pose:'sleep', x:18, y:54.5, facing:-1 });
+        setBubble('蜷在窝里呼呼睡着啦… 点我可以叫醒哦 zZ');
+      });
+    } else if(kind === 'wake'){
+      applyShibaStageVisual(illustStage, pet, { scene:'home', pose:'bow', x:47, y:82, facing:1, feed:0, wash:0 });
+      setBubble('醒啦！舒舒服服伸了个懒腰～');
+      schedulePetStep(560, () => {
+        const s = $('#petIllustStage');
+        if(s) applyShibaStageVisual(s, pet, { scene:'home', pose:'idle', x:50, y:83, facing:1 });
+      });
+    } else if(kind === 'study'){
+      applyShibaStageVisual(illustStage, pet, { scene:'study', pose:'study', x:46, y:77, facing:1, feed:0, wash:0 });
+      setBubble('摊开绘本，安安静静陪你学习 📚');
+      const pts = [
+        { cls:'fx-star', text:'✦', style:{ left:'42%', top:'36%' } },
+        { cls:'fx-star', text:'⭐', style:{ left:'58%', top:'34%' } }
+      ];
+      if(expBadge) pts.push({ cls:'fx-exp', text:expBadge, style:{ left:'50%', top:'24%' } });
+      spawnParticles(layer, pts);
+      schedulePetStep(2400, () => {
+        const s = $('#petIllustStage');
+        if(s) applyShibaStageVisual(s, pet, { scene:'home', pose:'idle', x:50, y:83, facing:1 });
+      });
+    } else {
+      applyShibaStageVisual(illustStage, pet, { scene:'home', pose:'greet', x:50, y:83, facing:1, feed:0, wash:0 });
+      setBubble(kind === 'wish' ? '心愿达成啦！送你一份寻宝小惊喜 🎁' : '暖暖的拥抱，亲密度 UP ❤️');
+      const pts = [
+        { cls:'fx-heart', text:kind === 'wish' ? '🎁' : '❤️', style:{ left:'44%', top:'36%' } },
+        { cls:'fx-star', text:'✨', style:{ left:'58%', top:'34%' } }
+      ];
+      if(expBadge) pts.push({ cls:'fx-exp', text:expBadge, style:{ left:'50%', top:'24%' } });
+      spawnParticles(layer, pts);
+      schedulePetStep(900, () => {
+        const s = $('#petIllustStage');
+        if(s) applyShibaStageVisual(s, pet, { scene:'home', pose:'idle', x:50, y:83, facing:1 });
+      });
+    }
+
+    if(leveledUp && card){
+      const ban = document.createElement('div');
+      ban.className = 'pet-levelup-banner';
+      ban.textContent = `🎉 升到 Lv.${pet.level} · ${petStage(pet.level).name}（${petStage(pet.level).acc}）`;
+      card.appendChild(ban);
+      setTimeout(() => ban.remove(), 2200);
+      spawnParticles(layer, Array.from({ length: 6 }, (_, i) => ({
+        cls:'fx-star', text:'🌟', style:{ left:`${24 + i * 10}%`, top:`${28 + (i % 2) * 12}%` }
+      })));
+    }
+    return;
+  }
+
   actor.classList.remove('anim-poke','anim-jump','anim-chew','anim-sway','egg-shake-1','egg-shake-2');
   void actor.offsetWidth;
 
@@ -619,16 +969,17 @@ export function triggerPetAnimation(child, kind, expGain=0, leveledUp=false, ext
   };
   if(bubble && bubbleTexts[kind]) bubble.textContent = bubbleTexts[kind];
 
+  const expText = expGain > 0 ? `+${expGain} EXP` : (extra.dailyCapped ? '今日成长已满' : '');
   const particles = [];
   if(kind === 'poke') particles.push({cls:'fx-heart',text:'💗',style:{left:'42%',top:'36%'}},{cls:'fx-heart',text:'💖',style:{left:'58%',top:'32%'}},{cls:'fx-heart',text:'💕',style:{left:'50%',top:'26%'}});
-  if(kind === 'feed') particles.push({cls:'fx-food',text:extra.food?.icon||'🍖',style:{left:'54%',top:'45%'}},{cls:'fx-exp',text:`+${expGain} EXP`,style:{left:'50%',top:'30%'}});
-  if(kind === 'feed_fav') particles.push({cls:'fx-food',text:extra.food?.icon||'🍖',style:{left:'54%',top:'45%'}},{cls:'fx-star',text:'★',style:{left:'36%',top:'34%'}},{cls:'fx-star',text:'★',style:{left:'64%',top:'34%'}},{cls:'fx-exp',text:`最爱 +${expGain} EXP`,style:{left:'50%',top:'24%'}});
-  if(kind === 'bath') particles.push({cls:'fx-bubble',style:{left:'36%',top:'48%'}},{cls:'fx-bubble',style:{left:'62%',top:'44%'}},{cls:'fx-star',text:'✨',style:{left:'50%',top:'32%'}},{cls:'fx-exp',text:`+${expGain} EXP`,style:{left:'50%',top:'26%'}});
-  if(kind === 'rest') particles.push({cls:'fx-zzz',text:'Z',style:{left:'60%',top:'36%'}},{cls:'fx-zzz',text:'z',style:{left:'66%',top:'42%'}},{cls:'fx-exp',text:`+${expGain} EXP`,style:{left:'45%',top:'28%'}});
-  if(kind === 'play') particles.push({cls:'fx-ball',text:'🎾',style:{left:'48%',top:'46%'}},{cls:'fx-exp',text:`+${expGain} EXP`,style:{left:'50%',top:'26%'}});
-  if(kind === 'study') particles.push({cls:'fx-star',text:'📖',style:{left:'40%',top:'36%'}},{cls:'fx-star',text:'⭐',style:{left:'60%',top:'34%'}},{cls:'fx-exp',text:`+${expGain} EXP`,style:{left:'50%',top:'25%'}});
-  if(kind === 'hug') particles.push({cls:'fx-heart',text:'❤️',style:{left:'44%',top:'36%'}},{cls:'fx-heart',text:'🤗',style:{left:'58%',top:'34%'}},{cls:'fx-exp',text:`+${expGain} EXP`,style:{left:'50%',top:'25%'}});
-  if(kind === 'wish') particles.push({cls:'fx-star',text:'🎁',style:{left:'44%',top:'32%'}},{cls:'fx-star',text:'✨',style:{left:'58%',top:'30%'}},{cls:'fx-exp',text:`+${expGain} EXP`,style:{left:'50%',top:'22%'}});
+  if(kind === 'feed') particles.push({cls:'fx-food',text:extra.food?.icon||'🍖',style:{left:'54%',top:'45%'}}, ...(expText ? [{cls:'fx-exp',text:expText,style:{left:'50%',top:'30%'}}] : []));
+  if(kind === 'feed_fav') particles.push({cls:'fx-food',text:extra.food?.icon||'🍖',style:{left:'54%',top:'45%'}},{cls:'fx-star',text:'★',style:{left:'36%',top:'34%'}},{cls:'fx-star',text:'★',style:{left:'64%',top:'34%'}}, ...(expText ? [{cls:'fx-exp',text:expGain>0?`最爱 +${expGain} EXP`:expText,style:{left:'50%',top:'24%'}}] : []));
+  if(kind === 'bath') particles.push({cls:'fx-bubble',style:{left:'36%',top:'48%'}},{cls:'fx-bubble',style:{left:'62%',top:'44%'}},{cls:'fx-star',text:'✨',style:{left:'50%',top:'32%'}}, ...(expText ? [{cls:'fx-exp',text:expText,style:{left:'50%',top:'26%'}}] : []));
+  if(kind === 'rest') particles.push({cls:'fx-zzz',text:'Z',style:{left:'60%',top:'36%'}},{cls:'fx-zzz',text:'z',style:{left:'66%',top:'42%'}}, ...(expText ? [{cls:'fx-exp',text:expText,style:{left:'45%',top:'28%'}}] : []));
+  if(kind === 'play') particles.push({cls:'fx-ball',text:'🎾',style:{left:'48%',top:'46%'}}, ...(expText ? [{cls:'fx-exp',text:expText,style:{left:'50%',top:'26%'}}] : []));
+  if(kind === 'study') particles.push({cls:'fx-star',text:'📖',style:{left:'40%',top:'36%'}},{cls:'fx-star',text:'⭐',style:{left:'60%',top:'34%'}}, ...(expText ? [{cls:'fx-exp',text:expText,style:{left:'50%',top:'25%'}}] : []));
+  if(kind === 'hug') particles.push({cls:'fx-heart',text:'❤️',style:{left:'44%',top:'36%'}},{cls:'fx-heart',text:'🤗',style:{left:'58%',top:'34%'}}, ...(expText ? [{cls:'fx-exp',text:expText,style:{left:'50%',top:'25%'}}] : []));
+  if(kind === 'wish') particles.push({cls:'fx-star',text:'🎁',style:{left:'44%',top:'32%'}},{cls:'fx-star',text:'✨',style:{left:'58%',top:'30%'}}, ...(expText ? [{cls:'fx-exp',text:expText,style:{left:'50%',top:'22%'}}] : []));
 
   if(leveledUp){
     actor.classList.add('anim-jump');
@@ -656,7 +1007,8 @@ export function triggerPetAnimation(child, kind, expGain=0, leveledUp=false, ext
 export function pagePets(child, state, ui = {}){
   const p = child.pets[0];
   const hr = new Date().getHours();
-  const skyCls = hr >= 19 || hr < 6 ? 'sky-night' : (hr >= 16 ? 'sky-dusk' : 'sky-day');
+  const isNightHour = hr >= 19 || hr < 6;
+  const skyCls = isNightHour ? 'sky-night' : (hr >= 16 ? 'sky-dusk' : 'sky-day');
   const soundBtn = `<button class="pet-sound-btn" data-a="togglepetsound" title="音效开关">${state.settings.petSoundEnabled?'🔊':'🔇'}</button>`;
   const treats = child.petTreats || 0;
 
@@ -693,42 +1045,95 @@ export function pagePets(child, state, ui = {}){
   const stage = petStage(p.level);
   const score = Math.round((p.hunger + p.mood + p.clean + p.energy + p.affinity) / 5);
   const mood = getPetMood(p, score);
-  const next = p.level*100, prev = (p.level-1)*100;
-  const pct = Math.max(0, Math.min(100, Math.round((p.exp - prev)/(next - prev)*100)));
+  const prog = getPetLevelProgress(p.exp);
+  const dailyExpState = getPetDailyExpState(p);
   const logs = child.petLogs.filter(l => l.petId === p.id);
   const spObj = PET_SPECIES[p.species] || PET_SPECIES.shiba;
   const favFoodObj = PET_FOODS[spObj.favFood];
   const scrubProgress = ui.bathScrubActive ? (ui.bathScrubCount || 0) : null;
+  const isIllustShiba = p.hatched && p.species === 'shiba';
+  const lampOn = ui.lampOn === undefined || ui.lampOn === null ? isNightHour : Boolean(ui.lampOn);
+  const isSleeping = Boolean(ui.sleeping) && scrubProgress === null;
 
-  const stageCard = `<div class="pet-stage-card ${skyCls}" id="petStageCard">
-    <div class="pet-sky-deco">${skyCls==='sky-night'?'<span style="position:absolute;left:14%;top:18%;font-size:18px;opacity:.75">🌙</span><span style="position:absolute;right:20%;top:24%;font-size:14px;opacity:.7">✨</span>':'<span style="position:absolute;left:12%;top:18%;font-size:24px;opacity:.55">☁️</span><span style="position:absolute;right:16%;top:22%;font-size:20px;opacity:.45">☁️</span>'}</div>
-    <div class="pet-ground"></div>
-    ${p.hatched ? renderRoomDecorHTML(p) : ''}
-    <div class="pet-fx-layer" id="petFxLayer"></div>
-    <div class="pet-stage-top">
-      <span class="pet-stage-pill">${p.hatched?`${esc(p.name)} · Lv.${p.level} ${stage.name}`:`🥚 ${esc(p.name)}（待破壳 ${p.eggTaps||0}/3）`}</span>
-      <div style="display:flex;align-items:center;gap:6px">
-        <span class="pet-stage-pill" title="完成作业/习惯/专注可获免费口粮">🍪 ${treats}</span>
-        <span class="pet-stage-pill">◈ ${child.points.balance}</span>
-        ${soundBtn}
-      </div>
+  const statStripHTML = `<div class="pet-stat-strip">
+    <div class="pet-stat-head">
+      <span>${prog.isMax ? `已满级 · ${prog.currentExp} EXP` : `经验 ${prog.currentExp} / ${prog.nextLevelExp} EXP (${prog.pct}%)`}</span>
+      <span class="pet-daily-pill ${dailyExpState.isFull?'full':''}">${dailyExpState.isFull ? '今日成长已满 · 自由陪伴' : `今日成长 ${dailyExpState.earned}/${dailyExpState.cap}`}</span>
     </div>
-    <div class="pet-arena">
-      <div class="pet-bubble" id="petBubble">${scrubProgress !== null ? `🫧 用手指在宠物身上滑一滑搓泡泡 (${scrubProgress}/3)` : esc(getPetBubbleText(child, p, score, state.date))}</div>
-      <div class="pet-actor ${p.hatched?'pet-breathe':''}" id="petActor" data-a="${p.hatched?(scrubProgress!==null?'petscrubstep':'petpoke'):'tapegg'}">
-        ${p.hatched ? renderPetSVG(p, mood, '') : renderEggSVG(p.eggTaps||0)}
-      </div>
-    </div>
-    <div class="pet-stat-strip">
-      <div class="pet-stat-head">
-        <span>经验 ${p.exp} / ${next} EXP (${pct}%)</span>
-        <b style="color:var(--ora-3)">综合 ${score}/100</b>
-      </div>
-      <div class="pet-stat-pills">
-        ${[['🍖','饱食',p.hunger],['💗','心情',p.mood],['💧','清洁',p.clean],['⚡','活力',p.energy],['❤️','亲密',p.affinity]].map(m=>`<div class="pet-stat-pill"><span>${m[0]} ${m[1]}</span><b>${m[2]}%</b><div class="pet-stat-mini-bar"><i style="width:${m[2]}%"></i></div></div>`).join('')}
-      </div>
+    <div class="pet-stat-pills">
+      ${[['🍖','饱食',p.hunger],['💗','心情',p.mood],['💧','清洁',p.clean],['⚡','活力',p.energy],['❤️','亲密',p.affinity]].map(m=>`<div class="pet-stat-pill"><span>${m[0]} ${m[1]}</span><b>${m[2]}%</b><div class="pet-stat-mini-bar"><i style="width:${m[2]}%"></i></div></div>`).join('')}
     </div>
   </div>`;
+
+  let stageCard = '';
+  if(isIllustShiba){
+    const initScene = scrubProgress !== null ? 'bath' : (isSleeping ? 'sleep' : 'home');
+    const initPose = isSleeping ? 'sleep' : 'idle';
+    const initFacing = isSleeping ? -1 : 1;
+    const initX = isSleeping ? 18 : 50;
+    const initY = isSleeping ? 54.5 : (scrubProgress !== null ? 82 : 83);
+    const sp = getShibaSpriteStyle(p.level, initPose, initFacing);
+    const initSize = isSleeping ? sp.baseSize * 0.56 : sp.baseSize;
+    const initBubble = scrubProgress !== null
+      ? `🫧 在小柴犬身上滑一滑搓泡泡 (${scrubProgress}/3)`
+      : (isSleeping ? '蜷在窝里呼呼睡着啦… 点我可以叫醒哦 zZ' : (dailyExpState.isFull ? '今天营养吸收满啦，可以免费洗澡、玩球、陪学、摸头或休息哦～' : getPetBubbleText(child, p, score, state.date)));
+    const lampBtn = `<button class="pet-sound-btn pet-lamp-btn ${lampOn?'on':''}" data-a="togglepetlamp" title="${lampOn?'切换白天自然光':'点亮暖光台灯'}">${lampOn?'🌙':'☀️'}</button>`;
+
+    stageCard = `<div class="pet-stage-card pet-illust-card" id="petStageCard">
+      <div class="pet-illust-stage" id="petIllustStage" data-scene="${initScene}" data-pose="${initPose}" data-wash="${scrubProgress ?? 0}" data-feed="0" data-lamp="${lampOn?'on':'off'}" data-ball="${_petBallLeft?'left':'right'}" style="--pet-x:${initX}%;--pet-y:${initY}%;--pet-size:${initSize.toFixed(2)}%">
+        <div class="pet-stage-top pet-illust-top">
+          <span class="pet-stage-pill">${esc(p.name)} · Lv.${p.level} ${stage.name}</span>
+          <div style="display:flex;align-items:center;gap:6px">
+            <span class="pet-stage-pill" title="完成作业/习惯/专注可获免费口粮">🍪 ${treats}</span>
+            <span class="pet-stage-pill">◈ ${child.points.balance}</span>
+            ${lampBtn}
+            ${soundBtn}
+          </div>
+        </div>
+        <button class="pet-illust-hotspot pet-hs-lamp" data-a="pethotspot" data-v="lamp" aria-label="点亮或关闭暖光台灯"></button>
+        <button class="pet-illust-hotspot pet-hs-bed" data-a="pethotspot" data-v="bed" aria-label="点击狗窝让小柴犬休息或叫醒"></button>
+        <button class="pet-illust-hotspot pet-hs-basket" data-a="pethotspot" data-v="basket" aria-label="点击玩具筐滚球玩耍"></button>
+        <button class="pet-illust-prop pet-illust-ball" data-a="petact" data-v="play" aria-label="滚球">${PET_ILLUST_PROPS_SVG.ball}</button>
+        <i class="pet-illust-prop pet-illust-book" aria-hidden="true">${PET_ILLUST_PROPS_SVG.book}</i>
+        <button class="pet-illust-prop pet-illust-bowl" data-a="petact" data-v="feed" aria-label="喂食">${PET_ILLUST_PROPS_SVG.bowl}</button>
+        <i class="pet-illust-prop pet-illust-tub-front" aria-hidden="true"></i>
+        <button class="pet-illust-pet" id="petActor" data-a="${scrubProgress!==null?'petscrubstep':(isSleeping?'petwake':'petpoke')}" aria-label="${isSleeping?'叫醒小柴犬':'摸摸小柴犬'}">
+          <span class="pet-illust-sprite" style="${sp.style}" aria-hidden="true"></span>
+          <span class="pet-illust-zzz" aria-hidden="true"><i>z</i><i>Z</i></span>
+          <div class="pet-illust-foam" aria-hidden="true">
+            <i style="--x:34%;--y:56%;--w:26%"></i><i style="--x:64%;--y:58%;--w:24%"></i><i style="--x:50%;--y:62%;--w:25%"></i>
+            <i style="--x:24%;--y:64%;--w:22%"></i><i style="--x:45%;--y:48%;--w:24%"></i><i style="--x:74%;--y:54%;--w:23%"></i>
+            <i style="--x:34%;--y:42%;--w:22%"></i><i style="--x:62%;--y:42%;--w:21%"></i><i style="--x:49%;--y:36%;--w:23%"></i>
+          </div>
+        </button>
+        <div class="pet-fx-layer" id="petFxLayer"></div>
+        <div class="pet-illust-toast" id="petBubble">${esc(initBubble)}</div>
+      </div>
+      ${statStripHTML}
+    </div>`;
+  } else {
+    stageCard = `<div class="pet-stage-card ${skyCls}" id="petStageCard">
+      <div class="pet-sky-deco">${skyCls==='sky-night'?'<span style="position:absolute;left:14%;top:18%;font-size:18px;opacity:.75">🌙</span><span style="position:absolute;right:20%;top:24%;font-size:14px;opacity:.7">✨</span>':'<span style="position:absolute;left:12%;top:18%;font-size:24px;opacity:.55">☁️</span><span style="position:absolute;right:16%;top:22%;font-size:20px;opacity:.45">☁️</span>'}</div>
+      <div class="pet-ground"></div>
+      ${p.hatched ? renderRoomDecorHTML(p) : ''}
+      <div class="pet-fx-layer" id="petFxLayer"></div>
+      <div class="pet-stage-top">
+        <span class="pet-stage-pill">${p.hatched?`${esc(p.name)} · Lv.${p.level} ${stage.name}`:`🥚 ${esc(p.name)}（待破壳 ${p.eggTaps||0}/3）`}</span>
+        <div style="display:flex;align-items:center;gap:6px">
+          <span class="pet-stage-pill" title="完成作业/习惯/专注可获免费口粮">🍪 ${treats}</span>
+          <span class="pet-stage-pill">◈ ${child.points.balance}</span>
+          ${soundBtn}
+        </div>
+      </div>
+      <div class="pet-arena">
+        <div class="pet-bubble" id="petBubble">${scrubProgress !== null ? `🫧 用手指在宠物身上滑一滑搓泡泡 (${scrubProgress}/3)` : esc(getPetBubbleText(child, p, score, state.date))}</div>
+        <div class="pet-actor ${p.hatched?'pet-breathe':''}" id="petActor" data-a="${p.hatched?(scrubProgress!==null?'petscrubstep':'petpoke'):'tapegg'}">
+          ${p.hatched ? renderPetSVG(p, mood, '') : renderEggSVG(p.eggTaps||0)}
+        </div>
+      </div>
+      ${statStripHTML}
+    </div>`;
+  }
 
   if(!p.hatched){
     return `<div class="pet-layout">${stageCard}<div class="card" style="text-align:center;padding:34px 20px">
@@ -747,7 +1152,7 @@ export function pagePets(child, state, ui = {}){
     </div>
     <div style="font-size:14px;font-weight:700;color:#4E3415">${esc(wish.title)}</div>
     <div style="font-size:12px;color:#8D6E63;margin-top:4px">${wish.studyDone?'✅ 学习完成':'⏳ 待学习'} · ${wish.careDone?'✅ 照料完成':'⏳ 待照料'}</div>
-    ${wish.ready ? `<button class="btn btn-pri btn-sm btn-block" style="margin-top:10px" data-a="claimpetwish">🎁 领取 +25 EXP 与寻宝贴纸</button>` : ''}
+    ${wish.ready ? `<button class="btn btn-pri btn-sm btn-block" style="margin-top:10px" data-a="claimpetwish">🎁 领取${dailyExpState.isFull ? '免费口粮与寻宝贴纸' : ' +25 EXP 与寻宝贴纸'}</button>` : ''}
   </div>`;
 
   const foodTray = ui.foodTrayOpen ? `<div class="pet-food-tray">
@@ -770,16 +1175,19 @@ export function pagePets(child, state, ui = {}){
 
   const carePanel = `${wishCard}
   <div class="card">
-    <div class="card-h"><h2>互动照顾</h2><span style="font-size:12px;color:var(--sub)">优先使用免费口粮 🍪 ${treats}</span></div>
+    <div class="card-h"><h2>互动照顾</h2><span style="font-size:12px;color:var(--sub)">${dailyExpState.isFull ? '今日成长已满 · 免费陪伴畅玩' : `优先使用免费口粮 🍪 ${treats}`}</span></div>
     ${scrubBar}
     <div class="pet-actions">
       ${PET_ACTIONS.map(a => {
+        const isFreeComp = dailyExpState.isFull && PET_FREE_WHEN_CAPPED.has(a.key);
         const useTreat = treats >= a.treatCost;
+        const costLabel = isFreeComp ? '免费陪伴' : (useTreat ? `🍪 ${a.treatCost}口粮` : `◈ ${a.cost}积分`);
+        const expLabel = dailyExpState.isFull ? '陪伴互动' : `+${a.exp} EXP`;
         return `<button class="pet-action" data-a="petact" data-v="${a.key}">
           <div style="font-size:26px">${a.icon}</div>
           <div style="font-size:13px;font-weight:700;margin-top:4px">${a.name}</div>
-          <div style="font-size:11px;color:${useTreat?'var(--green)':'var(--ora-3)'};font-weight:700">${useTreat?`🍪 ${a.treatCost}口粮`:`◈ ${a.cost}积分`}</div>
-          <div style="font-size:10px;color:var(--green)">+${a.exp} EXP</div>
+          <div style="font-size:11px;color:${(isFreeComp||useTreat)?'var(--green)':'var(--ora-3)'};font-weight:700">${costLabel}</div>
+          <div style="font-size:10px;color:${dailyExpState.isFull?'var(--sub)':'var(--green)'}">${expLabel}</div>
         </button>`;
       }).join('')}
     </div>
@@ -831,7 +1239,7 @@ export function pagePets(child, state, ui = {}){
   </div>
   <div class="card">
     <div class="card-h"><h2>成长路线</h2><span class="tag">${stage.name} · ${stage.acc}</span></div>
-    <div class="pet-growth">${[['新生儿','Lv.1','🥚'],['幼崽期','Lv.2','🎀'],['少年期','Lv.6','👓'],['成年期','Lv.16','👑'],['大师期','Lv.30','✨']].map((s,i)=>`<div class="pet-stage ${i<=stage.idx?'on':''}"><i></i>${s[2]} ${s[0]}<br>${s[1]}</div>`).join('')}</div>
+    <div class="pet-growth">${[['新生儿','Lv.1','🥚'],['幼崽期','Lv.2','🎀'],['成长期','Lv.8','🐕'],['成年期','Lv.16','👑'],['大师期','Lv.30','✨']].map((s,i)=>`<div class="pet-stage ${i<=stage.idx?'on':''}"><i></i>${s[2]} ${s[0]}<br>${s[1]}</div>`).join('')}</div>
   </div>
   <div class="card">
     <div class="card-h"><h2>宠物档案</h2></div>

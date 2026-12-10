@@ -49,6 +49,14 @@ export function getTodayEarnedPoints(child) {
   return getNetEarnedPoints(child, date => date === today);
 }
 
+export function getPointLedgerBalance(child) {
+  return child.pointLogs.reduce((net, log) => {
+    if (isEarnLog(log) || isRefundLog(log)) return net + log.amount;
+    if (isSpendLog(log) || isRevertEarnLog(log)) return net - log.amount;
+    return net;
+  }, 0);
+}
+
 export function getTaskStatus(task, dateStr){ return task.repeat ? ((task.completions && task.completions[dateStr]) || 'pending') : (task.status || 'pending'); }
 function setTaskStatus(task, dateStr, status){
   if(task.repeat){ task.completions = task.completions || {}; task.completions[dateStr] = status; }
@@ -252,22 +260,32 @@ export function updateTaskPoints(task, points) {
   task.points = points;
 }
 
+export function splitPointBalance(net) {
+  return { balance: Math.max(0, net), shortfall: Math.max(0, -net) };
+}
+
 export function recordPointMutation(child, type, amount, reason, icon='⭐', opt={}){
-  const abs = Math.abs(Number(amount)||0);
-  if(!abs) return;
+  const abs = Math.abs(Number(amount));
+  if (!Number.isFinite(abs)) return false;
+  if (!abs) return true;
+  const credits = type === 'earn' || type === 'refund';
+  if (!credits && ((type !== 'spend' && type !== 'revert_earn') || child.points.balance < abs)) return false;
+  const net = child.points.balance - (child.points.shortfall || 0);
+  Object.assign(child.points, splitPointBalance(net + (credits ? abs : -abs)));
   const ds = todayStr(0);
   if(type === 'earn'){
-    child.points.balance += abs; child.points.earned += abs; child.points.today += abs;
+    child.points.earned += abs; child.points.today += abs;
   } else if(type === 'spend'){
-    child.points.balance -= abs; child.points.redeemed += abs;
+    child.points.redeemed += abs;
   } else if(type === 'refund'){
-    child.points.balance += abs; child.points.redeemed = Math.max(0, child.points.redeemed - abs);
+    child.points.redeemed = Math.max(0, child.points.redeemed - abs);
   } else if(type === 'revert_earn'){
-    child.points.balance -= abs; child.points.earned = Math.max(0, child.points.earned - abs);
+    child.points.earned = Math.max(0, child.points.earned - abs);
     if(opt.date === ds) child.points.today = Math.max(0, child.points.today - abs);
   }
-  const logType = (type === 'earn' || type === 'refund') ? 'earn' : 'spend';
+  const logType = credits ? 'earn' : 'spend';
   child.pointLogs.unshift({ id:uid(), date:ds, ts:nowStamp(), createdAt:Date.now(), type:logType, kind:type, amount:abs, reason, icon });
+  return true;
 }
 
 export function completeTask(child, taskId, dateStr){
@@ -291,12 +309,12 @@ export function uncompleteTask(child, taskId, dateStr){
   if(!t || getTaskStatus(t, dateStr) !== 'done') return 0;
   const now = Date.now();
   const points = getTaskAwardedPoints(t, dateStr);
+  if (!recordPointMutation(child, 'revert_earn', points, '撤销完成：' + t.title, '↩️', { date: dateStr })) return 0;
   setTaskStatus(t, dateStr, 'pending');
   t.completionMeta ??= {};
   t.completionMeta[dateStr] = { status: 'pending', at: now };
   t.updatedAt = now;
   if (t.awardedPoints) delete t.awardedPoints[dateStr];
-  recordPointMutation(child, 'revert_earn', points, '撤销完成：' + t.title, '↩️', { date: dateStr });
   child.petTreats = Math.max(0, (child.petTreats || 0) - 1);
   child.updatedAt = now;
   return points;

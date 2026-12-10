@@ -1,6 +1,11 @@
 const cachePrefix = 'ipad-motivation-';
-const cacheName = cachePrefix + '909fa7bb50e799a7';
+const cacheName = cachePrefix + '0ed12cd5bdf92a60';
 const assets = [
+  "./assets/pets/bath.webp",
+  "./assets/pets/room.webp",
+  "./assets/pets/shiba-lv1.webp",
+  "./assets/pets/shiba-lv12.webp",
+  "./assets/pets/shiba-lv6.webp",
   "./icons/icon-192.png",
   "./icons/icon-512.png",
   "./index.html",
