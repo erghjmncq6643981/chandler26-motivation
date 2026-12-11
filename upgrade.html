@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>作业小达人 · 应用更新</title>
+<main>
+  <h1>作业小达人</h1>
+  <p id="status" role="status">正在检查应用版本…</p>
+  <button id="retry" type="button" hidden>重试更新</button>
+</main>
+<script type="module">
+const status = document.querySelector('#status');
+const retry = document.querySelector('#retry');
+
+async function upgrade(){
+  const workers = navigator.serviceWorker;
+  if (!workers) {
+    status.textContent = '请用 Safari 或 Chrome 打开更新入口。';
+    return;
+  }
+  retry.hidden = true;
+  try {
+    const registration = await workers.register(new URL('./sw.js', location.href), {updateViaCache:'none'});
+    await registration.update();
+    const target = registration.installing || registration.waiting || registration.active;
+    if (!target) throw new Error('No application worker');
+    status.textContent = '正在下载或激活新版…';
+    await new Promise((resolve,reject) => {
+      let requested = false;
+      const finish = error => {
+        clearTimeout(timeout);
+        target.removeEventListener('statechange', check);
+        workers.removeEventListener('controllerchange', check);
+        if (error) reject(error);
+        else resolve();
+      };
+      const check = () => {
+        if (target.state === 'activated' && workers.controller === target) finish();
+        else if (target.state === 'redundant') finish(new Error('Application worker was replaced'));
+        else if (target.state === 'installed' && !requested) {
+          requested = true;
+          try { target.postMessage('activate-update'); } catch (error) { finish(error); }
+        }
+      };
+      const timeout = setTimeout(() => finish(new Error('Application worker activation timed out')),30000);
+      target.addEventListener('statechange',check);
+      workers.addEventListener('controllerchange',check);
+      check();
+    });
+    location.replace('./');
+  } catch (error) {
+    console.error('Application update unavailable',error);
+    status.textContent = '更新尚未完成，请保持网络连接后重试。';
+    retry.hidden = false;
+  }
+}
+retry.addEventListener('click',upgrade);
+void upgrade();
+</script>
+</html>

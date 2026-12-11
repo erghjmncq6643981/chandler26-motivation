@@ -50,6 +50,7 @@ let saveChain = Promise.resolve(true);
 let swController = null;
 let updateAvailable = false;
 let applyingAppUpdate = false;
+const appBuildLabel = document.querySelector('meta[name=app-build]')?.content.slice(0, 7);
 let rescueRecord = null;
 let pendingImport = null;
 let replacingState = false;
@@ -776,7 +777,7 @@ function pageSettings(){
 
   const backupCard = `<div class="card">
     <div class="card-h"><h2>💾 本地备份与恢复</h2></div>
-    <div class="grp-item" data-a="${updateAvailable ? 'applyswupdate' : 'checkswupdate'}"><span class="gi">🔄</span><span class="gt">${updateAvailable ? '发现新版本，立即安全更新' : '检查应用更新'}</span><span class="gv">数据 v${CURRENT_SCHEMA_VERSION} ›</span></div>
+    <div class="grp-item" data-a="${updateAvailable ? 'applyswupdate' : 'checkswupdate'}"><span class="gi">🔄</span><span class="gt">${updateAvailable ? '发现新版本，立即安全更新' : '检查应用更新'}</span><span class="gv">${appBuildLabel ? '应用 ' + appBuildLabel + ' · ' : ''}数据 v${CURRENT_SCHEMA_VERSION} ›</span></div>
     ${isP ? `
     <div class="grp-item" data-a="exportjson"><span class="gi">📤</span><span class="gt">导出本地备份（JSON）</span><span class="gv">存至文件 ›</span></div>
     <div class="grp-item" data-a="triggerimport"><span class="gi">📥</span><span class="gt">从备份文件恢复</span><span class="gv">先预览后覆盖 ›</span></div>
@@ -1439,12 +1440,12 @@ document.addEventListener('click', async e => {
     if (!swController?.supported) { toast('离线单文件模式无需在线更新检查'); return; }
     try {
       const status = await swController.checkForUpdate();
-      if (status === 'ready') {
+      if (status === 'ready' || status === 'reload') {
         toast('发现新版本，点击「立即安全更新」即可升级');
       } else if (status === 'installing') {
         toast('正在下载新版，下载完成后会提示更新');
       } else {
-        toast('当前已是最新版本');
+        toast('当前已是最新版本' + (appBuildLabel ? ' · ' + appBuildLabel : ''));
       }
     } catch { toast('检查更新失败，请检查网络连接'); }
     return;
@@ -1454,12 +1455,12 @@ document.addEventListener('click', async e => {
     if (applyingAppUpdate) return;
     applyingAppUpdate = true;
     try {
-      if (swController.getUpdateStatus() === 'ready') {
+      if (['ready','reload'].includes(swController.getUpdateStatus())) {
         if (activeSyncPromise) {
           toast('正在等待云同步完成…');
           await activeSyncPromise.catch(() => {});
         }
-        if (swController.getUpdateStatus() === 'ready') {
+        if (['ready','reload'].includes(swController.getUpdateStatus())) {
           if (isCloudSyncConfigured(cloudSyncCfg)) await storage?.saveCloudConfig?.(cloudSyncCfg).catch(() => {});
           if (S) {
             snapshots = saveSnapshotEntry(S, snapshots, '应用更新前快照', 'rollback');
@@ -1469,10 +1470,10 @@ document.addEventListener('click', async e => {
         }
       }
       const status = swController.getUpdateStatus();
-      updateAvailable = status === 'ready';
+      updateAvailable = status === 'ready' || status === 'reload';
       if (S) render();
-      toast(status === 'ready' ? '新版尚未激活，请稍后再试' : status === 'installing'
-        ? '正在下载新版，下载完成后会提示更新' : '当前没有待激活的新版本');
+      toast(updateAvailable ? '更新尚未完成，请稍后再试' : status === 'installing'
+        ? '正在下载新版，下载完成后会提示更新' : '更新状态已刷新，请检查应用版本');
     } finally {
       applyingAppUpdate = false;
     }

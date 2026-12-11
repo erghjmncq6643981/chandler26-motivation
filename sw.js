@@ -1,5 +1,5 @@
 const cachePrefix = 'ipad-motivation-';
-const cacheName = cachePrefix + '2d633dced01b9606';
+const cacheName = cachePrefix + '1b5851617a6937b7';
 const assets = [
   "./assets/pets/basket.webp",
   "./assets/pets/bath.webp",
@@ -50,7 +50,8 @@ const assets = [
   "./src/shared.js",
   "./src/storage.js",
   "./src/sync-merge.js",
-  "./styles.css"
+  "./styles.css",
+  "./upgrade.html"
 ];
 const scope = self.registration.scope;
 const assetUrls = new Set(assets.map(asset => new URL(asset, scope).href));
@@ -63,6 +64,7 @@ self.addEventListener('install', event => {
 
 self.addEventListener('message', event => {
   if (event.data === 'activate-update') event.waitUntil(self.skipWaiting());
+  if (event.data === 'get-build-version') event.ports[0]?.postMessage('1b5851617a6937b7');
 });
 
 self.addEventListener('activate', event => {

@@ -192,17 +192,42 @@ export async function registerOfflineWorker(onUpdateChange) {
   }
 
   const workers = navigator.serviceWorker;
-  const registration = await workers.register(new URL('sw.js', document.baseURI));
+  const registration = await workers.register(new URL('sw.js', document.baseURI), { updateViaCache:'none' });
+  const pageBuild = document.querySelector('meta[name=app-build]')?.content;
+  let needsReload = false;
   const getUpdateStatus = () => {
     if (registration.waiting?.state === 'installed') return 'ready';
+    if (needsReload) return 'reload';
     return registration.installing ? 'installing' : 'current';
   };
   let wasReady;
   const reflectUpdate = () => {
-    const ready = getUpdateStatus() === 'ready';
+    const ready = ['ready','reload'].includes(getUpdateStatus());
     if (ready === wasReady) return;
     wasReady = ready;
     onUpdateChange?.(ready);
+  };
+  const checkPageBuild = async () => {
+    const controller = workers.controller;
+    if (!controller || !pageBuild) return;
+    const activeBuild = await new Promise(resolve => {
+      const channel = new MessageChannel();
+      const finish = value => {
+        clearTimeout(timeout);
+        channel.port1.close();
+        resolve(value);
+      };
+      const timeout = setTimeout(() => finish(null), 1400);
+      channel.port1.onmessage = event => finish(event.data);
+      try {
+        controller.postMessage('get-build-version', [channel.port2]);
+      } catch {
+        finish(null);
+      }
+    });
+    if (controller !== workers.controller || typeof activeBuild !== 'string') return;
+    needsReload = activeBuild !== pageBuild;
+    reflectUpdate();
   };
   const watched = new WeakSet();
   const watchWorker = worker => {
@@ -216,24 +241,37 @@ export async function registerOfflineWorker(onUpdateChange) {
     reflectUpdate();
   };
   registration.addEventListener('updatefound', watchRegistration);
-  workers.addEventListener('controllerchange', watchRegistration);
+  workers.addEventListener('controllerchange', () => {
+    watchRegistration();
+    void checkPageBuild();
+  });
   window.addEventListener('pageshow', watchRegistration);
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') watchRegistration();
+    if (document.visibilityState === 'visible') {
+      watchRegistration();
+      void checkPageBuild();
+    }
   });
   watchRegistration();
+  void checkPageBuild();
 
   return {
     supported: true,
     getUpdateStatus,
     checkForUpdate: async () => {
       await registration.update();
+      await checkPageBuild();
       watchRegistration();
       return getUpdateStatus();
     },
     applyUpdate: async () => {
       const target = registration.waiting;
-      if (target?.state !== 'installed') return false;
+      if (target?.state !== 'installed') {
+        await checkPageBuild();
+        if (!needsReload) return false;
+        location.reload();
+        return true;
+      }
       return new Promise(resolve => {
         const finish = applied => {
           clearTimeout(timeout);
