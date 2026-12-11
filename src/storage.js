@@ -186,54 +186,75 @@ export async function requestPersistentStorage() {
   }
 }
 
-export async function registerOfflineWorker(onUpdateReady) {
+export async function registerOfflineWorker(onUpdateChange) {
   if (location.protocol === 'file:' || !('serviceWorker' in navigator)) {
-    return {
-      supported: false,
-      checkForUpdate: async () => false,
-      applyUpdate: async () => false
-    };
+    return { supported: false };
   }
 
-  const registration = await navigator.serviceWorker.register(new URL('sw.js', document.baseURI));
-  const notifyWaiting = () => {
-    if (registration.waiting && typeof onUpdateReady === 'function') {
-      onUpdateReady(registration);
-    }
+  const workers = navigator.serviceWorker;
+  const registration = await workers.register(new URL('sw.js', document.baseURI));
+  const getUpdateStatus = () => {
+    if (registration.waiting?.state === 'installed') return 'ready';
+    return registration.installing ? 'installing' : 'current';
   };
-  if (registration.waiting) notifyWaiting();
-  registration.addEventListener('updatefound', () => {
-    const installing = registration.installing;
-    if (!installing) return;
-    installing.addEventListener('statechange', () => {
-      if (installing.state === 'installed' && navigator.serviceWorker.controller) {
-        notifyWaiting();
-      }
-    });
+  let wasReady;
+  const reflectUpdate = () => {
+    const ready = getUpdateStatus() === 'ready';
+    if (ready === wasReady) return;
+    wasReady = ready;
+    onUpdateChange?.(ready);
+  };
+  const watched = new WeakSet();
+  const watchWorker = worker => {
+    if (!worker || watched.has(worker)) return;
+    watched.add(worker);
+    worker.addEventListener('statechange', reflectUpdate);
+  };
+  const watchRegistration = () => {
+    watchWorker(registration.installing);
+    watchWorker(registration.waiting);
+    reflectUpdate();
+  };
+  registration.addEventListener('updatefound', watchRegistration);
+  workers.addEventListener('controllerchange', watchRegistration);
+  window.addEventListener('pageshow', watchRegistration);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') watchRegistration();
   });
+  watchRegistration();
 
   return {
     supported: true,
+    getUpdateStatus,
     checkForUpdate: async () => {
       await registration.update();
-      if (registration.waiting) {
-        notifyWaiting();
-        return true;
-      }
-      return Boolean(registration.installing);
+      watchRegistration();
+      return getUpdateStatus();
     },
     applyUpdate: async () => {
-      if (!registration.waiting) return false;
-      let reloaded = false;
-      const reloadNow = () => {
-        if (reloaded) return;
-        reloaded = true;
-        location.reload();
-      };
-      navigator.serviceWorker.addEventListener('controllerchange', reloadNow, { once: true });
-      setTimeout(reloadNow, 4000);
-      registration.waiting.postMessage('activate-update');
-      return true;
+      const target = registration.waiting;
+      if (target?.state !== 'installed') return false;
+      return new Promise(resolve => {
+        const finish = applied => {
+          clearTimeout(timeout);
+          workers.removeEventListener('controllerchange', handleChange);
+          target.removeEventListener('statechange', handleChange);
+          if (applied) location.reload();
+          resolve(applied);
+        };
+        const handleChange = () => {
+          if (workers.controller === target && target.state === 'activated') finish(true);
+          else if (target.state === 'redundant') finish(false);
+        };
+        const timeout = setTimeout(() => finish(false), 15000);
+        workers.addEventListener('controllerchange', handleChange);
+        target.addEventListener('statechange', handleChange);
+        try {
+          target.postMessage('activate-update');
+        } catch {
+          finish(false);
+        }
+      });
     }
   };
 }

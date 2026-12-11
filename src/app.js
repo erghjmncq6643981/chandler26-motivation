@@ -49,6 +49,7 @@ let currentRevision = 0;
 let saveChain = Promise.resolve(true);
 let swController = null;
 let updateAvailable = false;
+let applyingAppUpdate = false;
 let rescueRecord = null;
 let pendingImport = null;
 let replacingState = false;
@@ -1437,11 +1438,11 @@ document.addEventListener('click', async e => {
   if (earlyAction === 'checkswupdate') {
     if (!swController?.supported) { toast('离线单文件模式无需在线更新检查'); return; }
     try {
-      const hasUpdate = await swController.checkForUpdate();
-      if (hasUpdate) {
-        updateAvailable = true;
-        if (S) render();
+      const status = await swController.checkForUpdate();
+      if (status === 'ready') {
         toast('发现新版本，点击「立即安全更新」即可升级');
+      } else if (status === 'installing') {
+        toast('正在下载新版，下载完成后会提示更新');
       } else {
         toast('当前已是最新版本');
       }
@@ -1450,20 +1451,31 @@ document.addEventListener('click', async e => {
   }
   if (earlyAction === 'applyswupdate') {
     if (!swController?.supported) { toast('离线单文件模式请直接替换 HTML 文件'); return; }
-    if (activeSyncPromise) {
-      toast('正在等待云同步完成…');
-      await activeSyncPromise.catch(() => {});
+    if (applyingAppUpdate) return;
+    applyingAppUpdate = true;
+    try {
+      if (swController.getUpdateStatus() === 'ready') {
+        if (activeSyncPromise) {
+          toast('正在等待云同步完成…');
+          await activeSyncPromise.catch(() => {});
+        }
+        if (swController.getUpdateStatus() === 'ready') {
+          if (isCloudSyncConfigured(cloudSyncCfg)) await storage?.saveCloudConfig?.(cloudSyncCfg).catch(() => {});
+          if (S) {
+            snapshots = saveSnapshotEntry(S, snapshots, '应用更新前快照', 'rollback');
+            if (!await saveState()) return;
+          }
+          if (await swController.applyUpdate()) return;
+        }
+      }
+      const status = swController.getUpdateStatus();
+      updateAvailable = status === 'ready';
+      if (S) render();
+      toast(status === 'ready' ? '新版尚未激活，请稍后再试' : status === 'installing'
+        ? '正在下载新版，下载完成后会提示更新' : '当前没有待激活的新版本');
+    } finally {
+      applyingAppUpdate = false;
     }
-    if (isCloudSyncConfigured(cloudSyncCfg)) {
-      await storage?.saveCloudConfig?.(cloudSyncCfg).catch(() => {});
-    }
-    if (S) {
-      snapshots = saveSnapshotEntry(S, snapshots, '应用更新前快照', 'rollback');
-      const ok = await saveState();
-      if (!ok) return;
-    }
-    const applied = await swController.applyUpdate();
-    if (!applied) toast('当前没有待激活的新版本');
     return;
   }
   if (!S) return;
@@ -2921,10 +2933,11 @@ async function start() {
       await saveState();
     }
   }
-  registerOfflineWorker(() => {
-    updateAvailable = true;
+  registerOfflineWorker(ready => {
+    if (updateAvailable === ready) return;
+    updateAvailable = ready;
     if (S) render();
-    toast('发现新版本，可点击「立即安全更新」');
+    if (ready) toast('发现新版本，可点击「立即安全更新」');
   }).then(ctrl => {
     swController = ctrl;
   }).catch(error => {
