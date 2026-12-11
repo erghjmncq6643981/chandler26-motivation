@@ -210,6 +210,9 @@ function normalizePet(pet = {}) {
   const equippedDecor = Array.isArray(pet.equippedDecor)
     ? [...new Set(pet.equippedDecor.filter(x => typeof x === 'string'))]
     : [];
+  const shibaRoom = Array.isArray(pet.shibaRoom)
+    ? pet.shibaRoom.filter(item => ['bed','bed-cream','lamp','basket','rug'].includes(item))
+    : ['bed','lamp','basket','rug'];
   return {
     ...pet,
     id: typeof pet.id === 'string' && pet.id ? pet.id : 'pet_' + uid(),
@@ -229,6 +232,8 @@ function normalizePet(pet = {}) {
     wardrobeUnlocked,
     decorUnlocked,
     equippedDecor,
+    equippedBody: pet.equippedBody === 'vest' ? 'vest' : '',
+    shibaRoom: [...new Set(shibaRoom.includes('bed-cream') ? shibaRoom.filter(item => item !== 'bed') : shibaRoom)],
     stickers: Array.isArray(pet.stickers) ? [...new Set(pet.stickers.filter(x => typeof x === 'string'))] : [],
     lastVisitDate: typeof pet.lastVisitDate === 'string' && pet.lastVisitDate ? pet.lastVisitDate : today,
     updatedAt: asNonNegInt(pet.updatedAt, 0, Number.MAX_SAFE_INTEGER)

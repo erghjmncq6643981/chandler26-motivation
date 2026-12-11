@@ -1,7 +1,7 @@
 import { $, esc, nowStamp, pad, subjTagClass, todayStr, toast, uid } from "./shared.js";
 import { SAMPLE_CN, SAMPLE_EN, SAMPLE_MATH, guessSubjectByText, parseHomeworkText } from "./homework-parser.js";
 import { addTaskRecording, canChildCompleteOnDate, clearTaskRecording, completeTask, firstTaskDate, formatRecordDuration, formatTaskScheduleLabel, getAllTaskRecordings, getTaskAwardedPoints, getTaskDuration, getTaskRecordings, getTaskStatus, getTodayEarnedPoints, HOMEWORK_FREQUENCIES, isReadingTask, isReadingText, recordPointMutation, recordTaskDuration, removeTaskRecording, tasksForDate, uncompleteTask, updateTaskPoints, updateTaskSchedule, WEEKDAY_LABELS } from "./ledger.js";
-import { applyDailyPetDecay, awardPetFocusBonus, canAffordPetAction, claimDailyWish, pagePets, performFreePoke, performPetAction, PET_WARDROBE, playPetSound, renderFocusPetCompanion, renderPetSVG, spawnScrubBubble, startPetAdoption, tapHatchEgg, triggerPetAnimation } from "./pets.js";
+import { applyDailyPetDecay, awardPetFocusBonus, canAffordPetAction, claimDailyWish, pagePets, performFreePoke, performPetAction, PET_WARDROBE, playPetSound, previewShibaFit, renderFocusPetCompanion, renderPetSVG, setShibaRoomItem, spawnScrubBubble, startPetAdoption, tapHatchEgg, toggleShibaWear, triggerPetAnimation } from "./pets.js";
 import { CURRENT_SCHEMA_VERSION, isParentPin, makeDefaultState, makeInitialChild, makeParentAccount, readBackupState, readBackupStateWithMeta, readChildPreferences, SCHOOL_GRADES, schoolGradeValue } from "./model.js";
 import { pagePoints } from "./points-view.js";
 import { openStorage, requestPersistentStorage, registerOfflineWorker } from "./storage.js";
@@ -576,7 +576,7 @@ function pageFocus(child){
     </div>
     <div style="font-size:16px;font-weight:700;color:#E67E00">第 ${timerState.round} / ${child.focusConfig.totalRounds} 轮</div>
     <div style="font-size:12px;color:#8D6E63;margin:4px 0 12px">累计完成 ${child.focusStats.rounds} 轮 · ${child.focusStats.minutes} 分钟</div>
-    ${renderFocusPetCompanion(child, timerState.running)}
+    ${renderFocusPetCompanion(child, timerState.running ? 'active' : timerState.completed ? 'done' : timerState.seconds < totalSec ? 'paused' : 'ready')}
     ${linkedTask ? `<div class="focus-task-bar">
       <span class="tag ${subjTagClass(linkedTask.subject)}">${esc(linkedTask.subject)}</span>
       <span style="flex:1;text-align:left;font-size:13px;font-weight:700;overflow-wrap:anywhere">${esc(linkedTask.title)}</span>
@@ -1967,12 +1967,14 @@ document.addEventListener('click', async e => {
     /* 番茄钟 */
     case 'toggletimer': {
       timerState.running = !timerState.running;
+      timerState.completed = false;
       if(timerState.running){
         if(!timerHandle) timerHandle = setInterval(()=>{
           if(!timerState.running) return;
           timerState.seconds--;
           if(timerState.seconds <= 0){
             timerState.running = false;
+            timerState.completed = true;
             clearInterval(timerHandle);
             timerHandle = null;
             const c = activeChild();
@@ -2192,8 +2194,7 @@ document.addEventListener('click', async e => {
       break;
     }
     case 'togglepetlamp': {
-      const hr = new Date().getHours();
-      const cur = petUiState.lampOn === null ? (hr >= 19 || hr < 6) : petUiState.lampOn;
+      const cur = Boolean(petUiState.lampOn);
       petUiState.lampOn = !cur;
       playPetSound('poke', S.settings.petSoundEnabled);
       render();
@@ -2208,8 +2209,7 @@ document.addEventListener('click', async e => {
     }
     case 'pethotspot': {
       if(v === 'lamp'){
-        const hr = new Date().getHours();
-        const cur = petUiState.lampOn === null ? (hr >= 19 || hr < 6) : petUiState.lampOn;
+        const cur = Boolean(petUiState.lampOn);
         petUiState.lampOn = !cur;
         playPetSound('poke', S.settings.petSoundEnabled);
         render();
@@ -2351,6 +2351,43 @@ document.addEventListener('click', async e => {
       if(item.slot === 'eyes') pet.equippedEyes = pet.equippedEyes === v ? '' : v;
       playPetSound('poke', S.settings.petSoundEnabled);
       saveState(); render(); break;
+    }
+    case 'shibawear': {
+      if (toggleShibaWear(child.pets?.[0], v)) {
+        playPetSound('poke', S.settings.petSoundEnabled);
+        saveState();
+      }
+      break;
+    }
+    case 'shibafitlevel':
+    case 'shibafitpose': {
+      const pet = child.pets?.[0];
+      const selectedLevel = Number(document.querySelector('[data-a=shibafitlevel][aria-pressed=true]')?.dataset.v);
+      const level = a === 'shibafitlevel' ? Number(v) : selectedLevel || pet?.level || 1;
+      const pose = a === 'shibafitpose' ? v : document.querySelector('[data-a=shibafitpose][aria-pressed=true]')?.dataset.v || 'stand';
+      previewShibaFit(pet, level, pose);
+      for (const button of document.querySelectorAll('[data-a=shibafitlevel],[data-a=shibafitpose]')) {
+        const on = button.dataset.v === (button.dataset.a === 'shibafitlevel' ? String(level) : pose);
+        button.classList.toggle('on',on);
+        button.setAttribute('aria-pressed',String(on));
+      }
+      break;
+    }
+    case 'shibaroom': {
+      if (setShibaRoomItem(child.pets?.[0],v)) {
+        if (v === 'lamp') petUiState.lampOn = false;
+        saveState(); render();
+      }
+      break;
+    }
+    case 'renameshiba': {
+      const pet = child.pets?.[0];
+      const name = $('#shibaName')?.value.trim().slice(0,20);
+      if (pet?.species !== 'shiba' || !name) { toast('请输入宠物昵称'); break; }
+      pet.name = name;
+      pet.updatedAt = Date.now();
+      saveState(); render(); toast('宠物昵称已保存');
+      break;
     }
     case 'toggledecor': {
       const pet = child.pets?.[0];

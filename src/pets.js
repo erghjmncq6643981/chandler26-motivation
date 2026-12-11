@@ -1,5 +1,6 @@
 import { $, esc, nowStamp, todayStr, uid } from "./shared.js";
 import { getTaskStatus, recordPointMutation, tasksForDate } from "./ledger.js";
+import { SHIBA_ART } from "./pet-art.js";
 
 export const PET_SPECIES = {
   shiba: { key:'shiba', name:'小柴犬', icon:'🐶', favFood:'bone', body:'#F4A950', belly:'#FFF5E4', ear:'#D9822B', cheek:'#FF9A9E' },
@@ -24,6 +25,20 @@ export const PET_WARDROBE = {
   crown:   { key:'crown',   slot:'hat',  name:'小皇冠',   icon:'👑', desc:'Lv.16 或完成 15 项作业' },
   halo:    { key:'halo',    slot:'hat',  name:'大师星环', icon:'✨', desc:'Lv.30 或集齐全部 8 张贴纸' }
 };
+const SHIBA_WARDROBE = {
+  vest: { name:'奶油针织背心', field:'equippedBody' },
+  softcap: { name:'红色小软帽', field:'equippedHat' }
+};
+const SHIBA_ROOM_ITEMS = {
+  bed: { name:'鼠尾草狗窝', src:'./assets/pets/bed.webp' },
+  'bed-cream': { name:'奶油编织窝', src:'./assets/pets/bed-cream.webp' },
+  lamp: { name:'暖光台灯', src:'./assets/pets/lamp.webp' },
+  basket: { name:'藤编玩具篮', src:'./assets/pets/basket.webp' },
+  rug: { name:'编织地毯', src:'./assets/pets/rug.webp' }
+};
+const SHIBA_RUG = { x:51, y:78 };
+const SHIBA_BED = { x:26, y:56 };
+const SHIBA_BED_STEP = { x:36, y:63 };
 
 export const PET_DECOR = {
   plant:     { key:'plant',     name:'绿植盆栽',   icon:'🪴', desc:'照料宠物 2 次' },
@@ -97,6 +112,14 @@ function petStage(lv){
   return {name:'新生儿',acc:'小蛋壳',idx:0};
 }
 
+function shibaStageLabel(level){
+  if (level >= 30) return '大师期';
+  if (level >= 16) return '成年期';
+  if (level >= 12) return '成长期';
+  if (level >= 6) return '开始长个';
+  return '幼崽';
+}
+
 const PET_SHIBA_SPRITES = {
   lv1:  { src:'./assets/pets/shiba-lv1.webp',  width:1024, height:1024, frames:{ stand:[116,74,297,390], bow:[569,132,403,332], run:[42,585,428,352], sleep:[572,682,383,243] } },
   lv6:  { src:'./assets/pets/shiba-lv6.webp',  width:1024, height:1024, frames:{ stand:[89,62,329,387],  bow:[559,110,419,335], run:[36,587,442,338], sleep:[578,650,369,243] } },
@@ -137,33 +160,101 @@ const PET_ILLUST_PROPS_SVG = {
 
 function getShibaVisualGrowth(level){
   const lv = Math.max(1, Math.min(PET_MAX_LEVEL, Number(level) || 1));
-  if(lv < 8){
-    const fraction = (lv - 1) / 7;
+  if(lv < 6){
+    const fraction = (lv - 1) / 5;
     return { art:'lv1', fraction, volume: 1 + 0.6 * fraction };
   }
-  if(lv < 16){
-    const fraction = (lv - 8) / 8;
+  if(lv < 12){
+    const fraction = (lv - 6) / 6;
     return { art:'lv6', fraction, volume: 1.6 + 0.9 * fraction };
   }
-  const fraction = (lv - 16) / 14;
+  const fraction = (lv - 12) / 18;
   return { art:'lv12', fraction, volume: 2.5 + 0.35 * fraction };
 }
 
-function getShibaSpriteStyle(level, pose = 'idle', facing = 1){
+function shibaArtStyle(atlas, [x, y, w, h]){
+  return `background-image:url(${atlas.src});background-size:${atlas.width / w * 100}% ${atlas.height / h * 100}%;background-position:${atlas.width === w ? 0 : x / (atlas.width - w) * 100}% ${atlas.height === h ? 0 : y / (atlas.height - h) * 100}%`;
+}
+
+function shibaPaintedLayer(atlas, {crop, placement:[left, top, width, height]}, type){
+  return `<span class="shiba-wear shiba-${type}" style="${shibaArtStyle(atlas,crop)};left:${left}%;top:${top}%;width:${width}%;height:${height}%"></span>`;
+}
+
+function shibaOutfitFrames(form, role, name){
+  const vest = SHIBA_ART.vest.placements[form]?.[role]?.[name];
+  const adult = form === 'lv12' && SHIBA_ART.cap.adult.placements[role]?.[name];
+  const cap = SHIBA_ART.cap.placements[form]?.[role]?.[name];
+  const capLayer = adult ? shibaPaintedLayer(SHIBA_ART.cap.adult, adult, 'cap') : cap
+    ? `<span class="shiba-wear shiba-cap shiba-softcap" style="background-image:url(${SHIBA_ART.cap.src});aspect-ratio:${SHIBA_ART.cap.aspect};left:${cap[0]}%;top:${cap[1]}%;width:${cap[2]}%;transform:translate(-50%,-50%) rotate(${cap[3]}deg)"></span>` : '';
+  return (vest ? shibaPaintedLayer(SHIBA_ART.vest, vest, 'vest') : '') + capLayer;
+}
+
+function shibaFurnitureHTML(pet){
+  const decor = pet.shibaRoom ?? ['bed','lamp','basket','rug'];
+  const bed = decor.find(item => item === 'bed' || item === 'bed-cream');
+  return [
+    decor.includes('rug') && '<span class="shiba-furniture shiba-room-rug"></span>',
+    bed && `<button class="shiba-furniture shiba-room-bed" data-a="pethotspot" data-v="bed" aria-label="让小柴犬休息或叫醒" style="background-image:url(${SHIBA_ROOM_ITEMS[bed].src})"></button>`,
+    decor.includes('lamp') && '<button class="shiba-furniture shiba-room-lamp" data-a="pethotspot" data-v="lamp" aria-label="开关台灯"></button>',
+    decor.includes('basket') && '<button class="shiba-furniture shiba-room-basket" data-a="pethotspot" data-v="basket" aria-label="滚球玩耍"></button>'
+  ].filter(Boolean).join('');
+}
+
+function shibaBedRimHTML(pet){
+  const bed = (pet.shibaRoom ?? ['bed']).find(item => item === 'bed' || item === 'bed-cream');
+  return bed ? `<span class="shiba-furniture shiba-room-bed shiba-bed-rim" aria-hidden="true" style="background-image:url(${SHIBA_ROOM_ITEMS[bed].src})"></span>` : '';
+}
+
+export function setShibaRoomItem(pet, item){
+  if (pet?.species !== 'shiba' || !Object.hasOwn(SHIBA_ROOM_ITEMS, item)) return false;
+  const decor = new Set(pet.shibaRoom ?? ['bed','lamp','basket','rug']);
+  if (decor.has(item)) decor.delete(item);
+  else {
+    if (item === 'bed' || item === 'bed-cream') {
+      decor.delete('bed');
+      decor.delete('bed-cream');
+    }
+    decor.add(item);
+  }
+  pet.shibaRoom = [...decor];
+  pet.updatedAt = Date.now();
+  return true;
+}
+
+export function toggleShibaWear(pet, item){
+  if (pet?.species !== 'shiba' || pet.hatched === false || !Object.hasOwn(SHIBA_WARDROBE,item)) return false;
+  const field = SHIBA_WARDROBE[item].field;
+  pet[field] = pet[field] === item ? '' : item;
+  pet.updatedAt = Date.now();
+  const stage = $('#petIllustStage');
+  stage?.toggleAttribute('data-vest', pet.equippedBody === 'vest');
+  stage?.toggleAttribute('data-cap', pet.equippedHat === 'softcap');
+  const button = document.querySelector(`[data-a="shibawear"][data-v="${item}"]`);
+  const on = pet[field] === item;
+  button?.classList.toggle('equipped', on);
+  button?.setAttribute('aria-pressed', String(on));
+  if (button) button.querySelector('.pi-sub').textContent = on ? '已穿戴' : '试穿';
+  return true;
+}
+
+function getShibaSpriteStyle(level, pose = 'idle', facing = 1, frame){
   const growth = getShibaVisualGrowth(level);
-  const img = PET_SHIBA_SPRITES[growth.art];
-  const poseName = { sleep:'sleep', chase:'run', bedtime:'run', bow:'bow', eat:'bow', study:'bow' }[pose] || 'stand';
-  const [x, y, w, h] = img.frames[poseName];
-  const bgSize = `${(img.width / w * 100).toFixed(3)}% ${(img.height / h * 100).toFixed(3)}%`;
-  const bgPos = `${(x / (img.width - w) * 100).toFixed(3)}% ${(y / (img.height - h) * 100).toFixed(3)}%`;
+  const img = frame?.atlas || PET_SHIBA_SPRITES[growth.art];
+  const poseName = frame?.name ?? ({ sleep:'sleep', chase:'run', bedtime:'run', returning:'run', bow:'bow', eat:'bow', study:'sleep' }[pose] || 'stand');
+  const raw = img.frames[poseName];
+  const crop = raw.crop ?? raw;
+  const [,,w,h] = crop;
   const aspect = (w / h / (1 + growth.fraction * 0.045)).toFixed(4);
   const furLight = (1 - growth.fraction * 0.032).toFixed(4);
   const furSat = (1 + growth.fraction * 0.1).toFixed(4);
-  const baseSize = 31 * Math.cbrt(growth.volume);
+  const puppyScale = [.75,.79,.83,.87,.92][level - 1] ?? 1;
+  const fit = 1 - .2 * Math.sqrt(Math.min(1,(growth.volume - 1) / 1.5));
+  const baseSize = 31 * growth.volume**.4 * puppyScale * fit * (pose === 'sleep' || pose === 'study' ? 1.25 : 1);
   return {
     growth,
     baseSize,
-    style: `background-image:url(${img.src});background-size:${bgSize};background-position:${bgPos};--sprite-aspect:${aspect};--pet-facing:${facing};--fur-light:${furLight};--fur-saturation:${furSat}`
+    outfit: frame && !frame.role ? '' : shibaOutfitFrames(growth.art, frame?.role || 'body', poseName),
+    style: `${shibaArtStyle(img,crop)};--sprite-aspect:${aspect};--pet-facing:${facing};--fur-light:${furLight};--fur-saturation:${furSat}`
   };
 }
 
@@ -677,11 +768,30 @@ export function awardPetFocusBonus(child, today = todayStr()){
   return { hasPet:true, exp:expRes.actual, dailyCapped:expRes.capped, leveledUp:expRes.leveledUp, newLevel:expRes.newLevel, newlyUnlocked };
 }
 
-export function renderFocusPetCompanion(child, running){
+function shibaStudyFrames(level){
+  const atlas = SHIBA_ART.study[getShibaVisualGrowth(level).art];
+  return atlas.frames.map(frame => `<span class="shiba-study-frame" style="${shibaArtStyle(atlas,frame.crop)};left:${frame.left}%;bottom:${frame.bottom}%;width:${frame.width}%;aspect-ratio:${frame.crop[2]}/${frame.crop[3]}"></span>`).join('');
+}
+
+export function renderFocusPetCompanion(child, state){
   const pet = child?.pets?.[0];
   if(!pet || pet.hatched === false) return '';
   ensurePetState(pet);
-  const bubble = running ? '我在戴眼镜陪你专注，加油！' : '完成一轮专注送 1 份免费口粮和 +10 EXP 哦';
+  if (pet.species === 'shiba') {
+    const sp = getShibaSpriteStyle(pet.level,'sleep');
+    const [,,width,height] = PET_SHIBA_SPRITES[sp.growth.art].frames.sleep;
+    const caption = { ready:'准备好就一起开始', active:'小柴犬正陪你专注', paused:'休息一下，我等你', done:'完成一轮，真棒！' }[state];
+    return `<section class="focus-companion" data-state="${state}">
+      <div class="card-h"><b>${esc(pet.name)}陪学</b><span class="tag" role="status">${caption}</span></div>
+      <div class="focus-companion-room" aria-hidden="true">
+        <i class="pet-illust-prop pet-illust-book">${PET_ILLUST_PROPS_SVG.book}</i>
+        <span class="focus-companion-dog" style="width:${Math.min(42,sp.baseSize)}%;aspect-ratio:${width}/${height}">${shibaStudyFrames(pet.level)}</span>
+        <span class="focus-companion-finish">✦ ✧ ✦</span>
+      </div>
+    </section>`;
+  }
+  const running = state === 'active';
+  const bubble = running ? '我在陪你专注，加油！' : '完成一轮专注送 1 份免费口粮和 +10 EXP 哦';
   return `<div class="focus-pet-bar">
     <div class="focus-pet-svg ${running?'pet-breathe':''}">${renderPetSVG(pet, 'normal', running ? 'study' : '')}</div>
     <div style="flex:1;min-width:0;text-align:left">
@@ -750,22 +860,64 @@ function applyShibaStageVisual(stage, pet, opts = {}){
   const scene = opts.scene || stage.dataset.scene || 'home';
   const pose = opts.pose || 'idle';
   const facing = opts.facing ?? 1;
-  const x = opts.x ?? 50;
-  const y = opts.y ?? 83;
-  const sp = getShibaSpriteStyle(pet.level, pose, facing);
-  const byBed = pose === 'bedtime' || pose === 'sleep';
-  const size = byBed ? sp.baseSize * 0.56 : sp.baseSize;
+  const x = opts.x ?? SHIBA_RUG.x;
+  const y = opts.y ?? SHIBA_RUG.y;
+  const level = opts.level || pet.level;
+  const sp = getShibaSpriteStyle(level, pose, facing, opts.frame);
+  const depth = scene === 'sleep' ? Math.max(0, Math.min(1,(SHIBA_RUG.y-y)/(SHIBA_RUG.y-SHIBA_BED.y))) : 0;
+  const atBed = scene === 'sleep' && x === SHIBA_BED.x && y === SHIBA_BED.y;
+  const size = atBed && pose === 'sleep' ? Math.min(sp.baseSize * .71, 20 + 3 * Math.min(1,(sp.growth.volume-1)/1.5)) : sp.baseSize * (1 - .29 * depth);
   stage.dataset.scene = scene;
   if(opts.wash !== undefined) stage.dataset.wash = String(opts.wash);
   if(opts.feed !== undefined) stage.dataset.feed = String(opts.feed);
   if(opts.ball !== undefined) stage.dataset.ball = opts.ball;
   stage.dataset.pose = '';
   sprite.setAttribute('style', sp.style);
+  sprite.innerHTML = pose === 'study' ? `<span class="shiba-study-active">${shibaStudyFrames(level)}</span>` : sp.outfit;
+  if (pose === 'study') sprite.style.backgroundImage = 'none';
+  stage.toggleAttribute('data-in-bed', atBed || pose === 'bedExit');
+  stage.toggleAttribute('data-bath-front', scene === 'bath' && ['bathExit','dry','washed'].includes(pose));
   void stage.offsetWidth;
   stage.dataset.pose = pose;
   stage.style.setProperty('--pet-x', `${x}%`);
   stage.style.setProperty('--pet-y', `${y}%`);
   stage.style.setProperty('--pet-size', `${size.toFixed(2)}%`);
+}
+
+function shibaStageFrames(stage, pet, opts, atlas, sequence, finish){
+  const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const frames = still ? [[sequence.at(-1)[0], 460]] : sequence;
+  const show = index => {
+    if (!stage.isConnected) return;
+    const [name,time] = frames[index];
+    applyShibaStageVisual(stage, pet, { ...opts, frame:{ atlas, name, role:opts.role } });
+    schedulePetStep(time, index + 1 < frames.length ? () => show(index+1) : finish);
+  };
+  show(0);
+}
+
+const SHIBA_TOUCH = [['tilt',155],['nuzzle',240],['wagLeft',125],['wagRight',125],['wagLeft',125],['wagRight',155]];
+
+export function previewShibaFit(pet, level, pose){
+  const stage = $('#petIllustStage');
+  if (!stage || pet?.species !== 'shiba') return;
+  clearPetChoreoTimers();
+  const previewLabel = stage.querySelector('.shiba-level-label');
+  if (previewLabel) previewLabel.textContent = '试穿 Lv.' + level;
+  const standing = getShibaSpriteStyle(level);
+  for (const thumb of document.querySelectorAll('.shiba-fitting-thumb')) {
+    thumb.setAttribute('style',standing.style);
+    thumb.innerHTML = standing.outfit;
+  }
+  if (pose === 'tilt') {
+    const atlas = SHIBA_ART.touch[getShibaVisualGrowth(level).art];
+    applyShibaStageVisual(stage, pet, {level, scene:'home', pose:'tilt', frame:{atlas,name:'tilt',role:'touch'}});
+    return;
+  }
+  const bed = stage.querySelector('.shiba-room-bed');
+  applyShibaStageVisual(stage, pet, pose === 'sleep'
+    ? {level, scene:'sleep', pose:'sleep', facing:-1, ...(bed ? SHIBA_BED : SHIBA_RUG)}
+    : {level, scene:'home', pose:'idle', ...SHIBA_RUG});
 }
 
 export function triggerPetAnimation(child, kind, expGain=0, leveledUp=false, extra={}){
@@ -779,6 +931,16 @@ export function triggerPetAnimation(child, kind, expGain=0, leveledUp=false, ext
 
   const illustStage = $('#petIllustStage');
   if(illustStage && pet.species === 'shiba' && pet.hatched !== false && kind !== 'egg' && kind !== 'hatch'){
+    const form = getShibaVisualGrowth(pet.level).art;
+    const careArt = SHIBA_ART.care[form];
+    const hasBed = Boolean(illustStage.querySelector('.shiba-room-bed'));
+    const growthArt = leveledUp && [6,12].includes(pet.level) ? SHIBA_ART.growth[form] : null;
+    const settle = () => applyShibaStageVisual(illustStage, pet, {scene:'home', pose:'idle', ...SHIBA_RUG});
+    const idle = () => {
+      if (!growthArt) return settle();
+      setBubble('伸伸腿，小柴犬长大了一点！');
+      shibaStageFrames(illustStage, pet, {scene:'home',pose:'grow'}, growthArt, [[0,300],[1,300],[2,420],[3,480]], settle);
+    };
     const expBadge = expGain > 0
       ? (kind === 'feed_fav' ? `最爱 +${expGain} EXP` : `+${expGain} EXP`)
       : (extra.dailyCapped ? '今日成长已满' : '');
@@ -788,7 +950,7 @@ export function triggerPetAnimation(child, kind, expGain=0, leveledUp=false, ext
       const now = Date.now();
       _petPokeCombo = (now - _petLastPokeTs < 3200) ? Math.min(3, _petPokeCombo + 1) : 1;
       _petLastPokeTs = now;
-      applyShibaStageVisual(illustStage, pet, { scene:'home', pose:'greet', x:50, y:83, facing:1, feed:0, wash:0 });
+      shibaStageFrames(illustStage, pet, {scene:'home', pose:'tilt', role:'touch', feed:0,wash:0}, SHIBA_ART.touch[form], SHIBA_TOUCH, idle);
       const lines = [
         '嘿嘿，摸摸头好舒服，今天学习元气满满！',
         '被连着摸头啦，尾巴都快摇成风车了～',
@@ -799,10 +961,6 @@ export function triggerPetAnimation(child, kind, expGain=0, leveledUp=false, ext
       if(_petPokeCombo >= 2) pts.push({ cls:'fx-heart', text:'♥', style:{ left:'43%', top:'34%', color:'#ff7b93' } });
       if(_petPokeCombo >= 3) pts.push({ cls:'fx-star', text:'✦', style:{ left:'50%', top:'28%' } });
       spawnParticles(layer, pts);
-      schedulePetStep(620, () => {
-        const s = $('#petIllustStage');
-        if(s) applyShibaStageVisual(s, pet, { scene:'home', pose:'idle', x:50, y:83, facing:1 });
-      });
     } else if(kind === 'feed' || kind === 'feed_fav'){
       applyShibaStageVisual(illustStage, pet, { scene:'feed', pose:'eat', x:45, y:83, facing:1, feed:1, wash:0 });
       setBubble(kind === 'feed_fav'
@@ -811,27 +969,8 @@ export function triggerPetAnimation(child, kind, expGain=0, leveledUp=false, ext
       const pts = [{ cls:'fx-star', text:'✦', style:{ left:'60%', top:'54%' } }];
       if(expBadge) pts.push({ cls:'fx-exp', text:expBadge, style:{ left:'50%', top:'24%' } });
       spawnParticles(layer, pts);
-      schedulePetStep(700, () => {
-        const s = $('#petIllustStage');
-        if(!s) return;
-        applyShibaStageVisual(s, pet, { scene:'feed', pose:'eat', x:45, y:83, facing:1, feed:2 });
-        spawnParticles($('#petFxLayer'), [{ cls:'fx-heart', text:'♥', style:{ left:'52%', top:'40%', color:'#ff7b93' } }]);
-        schedulePetStep(650, () => {
-          const s2 = $('#petIllustStage');
-          if(!s2) return;
-          applyShibaStageVisual(s2, pet, { scene:'feed', pose:'greet', x:43, y:83, facing:1, feed:0 });
-          if(kind === 'feed_fav'){
-            spawnParticles($('#petFxLayer'), [
-              { cls:'fx-star', text:'★', style:{ left:'42%', top:'32%' } },
-              { cls:'fx-star', text:'★', style:{ left:'58%', top:'32%' } }
-            ]);
-          }
-          schedulePetStep(700, () => {
-            const s3 = $('#petIllustStage');
-            if(s3) applyShibaStageVisual(s3, pet, { scene:'home', pose:'idle', x:50, y:83, facing:1, feed:0 });
-          });
-        });
-      });
+      shibaStageFrames(illustStage, pet, {scene:'feed',pose:'chew',x:45,y:83,feed:1,wash:0}, careArt.feed,
+        [[0,360],[1,330],[2,290],[3,520]], idle);
     } else if(kind === 'play'){
       _petBallLeft = !_petBallLeft;
       const facing = _petBallLeft ? -1 : 1;
@@ -843,9 +982,8 @@ export function triggerPetAnimation(child, kind, expGain=0, leveledUp=false, ext
         const s = $('#petIllustStage');
         if(!s) return;
         const targetX = _petBallLeft ? 35 : 64;
-        applyShibaStageVisual(s, pet, { scene:'play', pose:'chase', x:targetX, y:83, facing, ball:ballSide });
         setBubble('沿着地毯飞奔追球啦！🎾');
-        schedulePetStep(620, () => {
+        shibaStageFrames(s, pet, {scene:'play', pose:'chase', x:targetX, y:83, facing, ball:ballSide}, SHIBA_ART.run[form], [[0,108],[1,108],[0,108],[1,108],[0,188]], () => {
           const s2 = $('#petIllustStage');
           if(!s2) return;
           applyShibaStageVisual(s2, pet, { scene:'play', pose:'idle', x:targetX, y:83, facing, ball:ballSide });
@@ -854,7 +992,7 @@ export function triggerPetAnimation(child, kind, expGain=0, leveledUp=false, ext
         });
       });
     } else if(kind === 'bath'){
-      applyShibaStageVisual(illustStage, pet, { scene:'bath', pose:'rinse', x:50, y:82, facing:1, wash:0, feed:0 });
+      applyShibaStageVisual(illustStage, pet, { scene:'bath', pose:'rinse', x:50, y:71, facing:1, wash:0, feed:0 });
       setBubble('哗啦啦，泡沫冲干净啦～');
       const drops = [[44,46],[48,58],[53,48],[57,60],[61,50],[64,62]].map(([x,y]) => ({
         cls:'fx-water-drop', style:{ left:`${x}%`, top:`${y}%` }
@@ -864,33 +1002,42 @@ export function triggerPetAnimation(child, kind, expGain=0, leveledUp=false, ext
       schedulePetStep(680, () => {
         const s = $('#petIllustStage');
         if(!s) return;
-        applyShibaStageVisual(s, pet, { scene:'bath', pose:'dry', x:50, y:82, facing:1, wash:0 });
-        setBubble('洗好啦！小柴犬甩了甩蓬松的毛 ✨');
-        spawnParticles($('#petFxLayer'), [
-          { cls:'fx-star', text:'✦', style:{ left:'42%', top:'38%' } },
-          { cls:'fx-star', text:'✦', style:{ left:'58%', top:'36%' } }
-        ]);
-        schedulePetStep(1100, () => {
-          const s2 = $('#petIllustStage');
-          if(s2) applyShibaStageVisual(s2, pet, { scene:'home', pose:'idle', x:50, y:83, facing:1, wash:0 });
+        applyShibaStageVisual(s, pet, { scene:'bath', pose:'bathExit', x:54, y:92, wash:0 });
+        setBubble('小柴犬跳出浴缸。');
+        schedulePetStep(560, () => {
+          setBubble('小柴犬在浴缸前甩掉水珠。');
+          shibaStageFrames(s, pet, { scene:'bath', pose:'washed', x:54, y:92 }, careArt.shake,
+            [[0,170],[1,135],[2,135],[1,135],[2,135],[3,460]], idle);
         });
       });
     } else if(kind === 'rest'){
-      applyShibaStageVisual(illustStage, pet, { scene:'sleep', pose:'bedtime', x:18, y:54.5, facing:-1, feed:0, wash:0 });
-      setBubble('哒哒哒小跑回温暖的小窝…');
+      applyShibaStageVisual(illustStage, pet, {scene:'sleep', pose:'idle', ...SHIBA_RUG});
+      applyShibaStageVisual(illustStage, pet, {scene:'sleep', pose:'bedtime', facing:-1, ...(hasBed ? SHIBA_BED_STEP : {x:42,y:78}), feed:0,wash:0});
+      setBubble(hasBed ? '小柴犬朝窗边的小窝跑去。' : '小柴犬找了个舒服的地方。');
       if(expBadge) spawnParticles(layer, [{ cls:'fx-exp', text:expBadge, style:{ left:'50%', top:'24%' } }]);
       schedulePetStep(580, () => {
         const s = $('#petIllustStage');
         if(!s) return;
-        applyShibaStageVisual(s, pet, { scene:'sleep', pose:'sleep', x:18, y:54.5, facing:-1 });
-        setBubble('蜷在窝里呼呼睡着啦… 点我可以叫醒哦 zZ');
+        const curl = () => {
+          applyShibaStageVisual(s, pet, {scene:'sleep', pose:'sleep', facing:-1, ...(hasBed ? SHIBA_BED : {x:42,y:78})});
+          setBubble(hasBed ? '小柴犬蜷在窝里睡着了。' : '小柴犬在地板上蜷着睡着了。');
+        };
+        if (!hasBed) return curl();
+        applyShibaStageVisual(s, pet, {scene:'sleep', pose:'bedEnter', facing:-1, ...SHIBA_BED});
+        schedulePetStep(340, curl);
       });
     } else if(kind === 'wake'){
-      applyShibaStageVisual(illustStage, pet, { scene:'home', pose:'bow', x:47, y:82, facing:1, feed:0, wash:0 });
-      setBubble('醒啦！舒舒服服伸了个懒腰～');
-      schedulePetStep(560, () => {
-        const s = $('#petIllustStage');
-        if(s) applyShibaStageVisual(s, pet, { scene:'home', pose:'idle', x:50, y:83, facing:1 });
+      setBubble('小柴犬睁眼、打哈欠，伸长前爪。');
+      shibaStageFrames(illustStage, pet, {scene:'sleep', pose:'wake', role:'wake', facing:-1, ...(hasBed ? SHIBA_BED : {x:42,y:78})}, careArt.wake,
+        [[0,220],[1,360],[2,420],[3,390]], () => {
+        const returnToRug = () => {
+          applyShibaStageVisual(illustStage, pet, {scene:'sleep',pose:'returning',...SHIBA_RUG});
+          setBubble('小柴犬醒啦，走回地毯。');
+          schedulePetStep(580, idle);
+        };
+        if (!hasBed) return returnToRug();
+        applyShibaStageVisual(illustStage, pet, {scene:'sleep',pose:'bedExit',...SHIBA_BED_STEP});
+        schedulePetStep(340, returnToRug);
       });
     } else if(kind === 'study'){
       applyShibaStageVisual(illustStage, pet, { scene:'study', pose:'study', x:46, y:77, facing:1, feed:0, wash:0 });
@@ -901,7 +1048,7 @@ export function triggerPetAnimation(child, kind, expGain=0, leveledUp=false, ext
       ];
       if(expBadge) pts.push({ cls:'fx-exp', text:expBadge, style:{ left:'50%', top:'24%' } });
       spawnParticles(layer, pts);
-      schedulePetStep(2400, () => {
+      schedulePetStep(5000, () => {
         const s = $('#petIllustStage');
         if(s) applyShibaStageVisual(s, pet, { scene:'home', pose:'idle', x:50, y:83, facing:1 });
       });
@@ -923,7 +1070,7 @@ export function triggerPetAnimation(child, kind, expGain=0, leveledUp=false, ext
     if(leveledUp && card){
       const ban = document.createElement('div');
       ban.className = 'pet-levelup-banner';
-      ban.textContent = `🎉 升到 Lv.${pet.level} · ${petStage(pet.level).name}（${petStage(pet.level).acc}）`;
+      ban.textContent = `🎉 升到 Lv.${pet.level} · ${shibaStageLabel(pet.level)}`;
       card.appendChild(ban);
       setTimeout(() => ban.remove(), 2200);
       spawnParticles(layer, Array.from({ length: 6 }, (_, i) => ({
@@ -1004,6 +1151,33 @@ export function triggerPetAnimation(child, kind, expGain=0, leveledUp=false, ext
   }, 1600);
 }
 
+function shibaWardrobePanel(pet){
+  const sp = getShibaSpriteStyle(pet.level);
+  const decor = pet.shibaRoom ?? ['bed','lamp','basket','rug'];
+  return `<div class="card">
+    <div class="card-h"><h2>试穿</h2></div>
+    <div class="chips shiba-try-options" aria-label="试穿等级">
+      ${[1,6,12].map(level => `<button class="chip" aria-pressed="false" data-a="shibafitlevel" data-v="${level}">Lv.${level}</button>`).join('')}
+    </div>
+    <div class="pet-wardrobe-grid">
+      ${Object.entries(SHIBA_WARDROBE).map(([key,item]) => {
+        const on = pet[item.field] === key;
+        return `<button class="pet-item-btn ${on?'equipped':''}" aria-pressed="${on}" data-a="shibawear" data-v="${key}">
+          <span class="shiba-fitting-thumb" data-item="${key}" style="${sp.style}" aria-hidden="true">${sp.outfit}</span>
+          <span class="pi-name">${item.name}</span><span class="pi-sub">${on?'已穿戴':'试穿'}</span>
+        </button>`;
+      }).join('')}
+    </div>
+    <div class="chips shiba-try-options" aria-label="试穿姿势">
+      ${[['stand','站立'],['tilt','歪头'],['sleep','蜷睡']].map(([pose,name]) => `<button class="chip ${pose==='stand'?'on':''}" aria-pressed="${pose==='stand'}" data-a="shibafitpose" data-v="${pose}">${name}</button>`).join('')}
+    </div>
+    <div class="card-h"><h2>布置小屋</h2></div>
+    <div class="pet-wardrobe-grid">
+      ${Object.entries(SHIBA_ROOM_ITEMS).map(([key,{name,src}]) => `<button class="pet-item-btn ${decor.includes(key)?'equipped':''}" aria-pressed="${decor.includes(key)}" data-a="shibaroom" data-v="${key}"><img class="shiba-furniture-thumb" src="${src}" alt=""><span class="pi-name">${name}</span><span class="pi-sub">${decor.includes(key)?'已摆放':'摆放'}</span></button>`).join('')}
+    </div>
+  </div>`;
+}
+
 export function pagePets(child, state, ui = {}){
   const p = child.pets[0];
   const hr = new Date().getHours();
@@ -1052,7 +1226,9 @@ export function pagePets(child, state, ui = {}){
   const favFoodObj = PET_FOODS[spObj.favFood];
   const scrubProgress = ui.bathScrubActive ? (ui.bathScrubCount || 0) : null;
   const isIllustShiba = p.hatched && p.species === 'shiba';
-  const lampOn = ui.lampOn === undefined || ui.lampOn === null ? isNightHour : Boolean(ui.lampOn);
+  const decor = p.shibaRoom ?? ['bed','lamp','basket','rug'];
+  const hasBed = decor.some(key => key === 'bed' || key === 'bed-cream');
+  const lampOn = decor.includes('lamp') && Boolean(ui.lampOn);
   const isSleeping = Boolean(ui.sleeping) && scrubProgress === null;
 
   const statStripHTML = `<div class="pet-stat-strip">
@@ -1070,35 +1246,33 @@ export function pagePets(child, state, ui = {}){
     const initScene = scrubProgress !== null ? 'bath' : (isSleeping ? 'sleep' : 'home');
     const initPose = isSleeping ? 'sleep' : 'idle';
     const initFacing = isSleeping ? -1 : 1;
-    const initX = isSleeping ? 18 : 50;
-    const initY = isSleeping ? 54.5 : (scrubProgress !== null ? 82 : 83);
+    const initX = isSleeping ? (hasBed ? SHIBA_BED.x : 42) : SHIBA_RUG.x;
+    const initY = isSleeping && hasBed ? SHIBA_BED.y : (scrubProgress !== null ? 71 : SHIBA_RUG.y);
     const sp = getShibaSpriteStyle(p.level, initPose, initFacing);
-    const initSize = isSleeping ? sp.baseSize * 0.56 : sp.baseSize;
+    const initSize = isSleeping && hasBed ? Math.min(sp.baseSize * .71, 20 + 3 * Math.min(1,(sp.growth.volume-1)/1.5)) : sp.baseSize;
     const initBubble = scrubProgress !== null
       ? `🫧 在小柴犬身上滑一滑搓泡泡 (${scrubProgress}/3)`
       : (isSleeping ? '蜷在窝里呼呼睡着啦… 点我可以叫醒哦 zZ' : (dailyExpState.isFull ? '今天营养吸收满啦，可以免费洗澡、玩球、陪学、摸头或休息哦～' : getPetBubbleText(child, p, score, state.date)));
     const lampBtn = `<button class="pet-sound-btn pet-lamp-btn ${lampOn?'on':''}" data-a="togglepetlamp" title="${lampOn?'切换白天自然光':'点亮暖光台灯'}">${lampOn?'🌙':'☀️'}</button>`;
 
     stageCard = `<div class="pet-stage-card pet-illust-card" id="petStageCard">
-      <div class="pet-illust-stage" id="petIllustStage" data-scene="${initScene}" data-pose="${initPose}" data-wash="${scrubProgress ?? 0}" data-feed="0" data-lamp="${lampOn?'on':'off'}" data-ball="${_petBallLeft?'left':'right'}" style="--pet-x:${initX}%;--pet-y:${initY}%;--pet-size:${initSize.toFixed(2)}%">
+      <div class="pet-illust-stage" id="petIllustStage" data-scene="${initScene}" data-pose="${initPose}" data-wash="${scrubProgress ?? 0}" data-feed="0" data-lamp="${lampOn?'on':'off'}" data-ball="${_petBallLeft?'left':'right'}" ${isSleeping && hasBed?'data-in-bed':''} ${p.equippedBody==='vest'?'data-vest':''} ${p.equippedHat==='softcap'?'data-cap':''} style="--pet-x:${initX}%;--pet-y:${initY}%;--pet-size:${initSize.toFixed(2)}%">
         <div class="pet-stage-top pet-illust-top">
-          <span class="pet-stage-pill">${esc(p.name)} · Lv.${p.level} ${stage.name}</span>
+          <span class="pet-stage-pill">${esc(p.name)} · <span class="shiba-level-label">Lv.${p.level} ${shibaStageLabel(p.level)}</span></span>
           <div style="display:flex;align-items:center;gap:6px">
             <span class="pet-stage-pill" title="完成作业/习惯/专注可获免费口粮">🍪 ${treats}</span>
             <span class="pet-stage-pill">◈ ${child.points.balance}</span>
-            ${lampBtn}
+            ${decor.includes('lamp') ? lampBtn : ''}
             ${soundBtn}
           </div>
         </div>
-        <button class="pet-illust-hotspot pet-hs-lamp" data-a="pethotspot" data-v="lamp" aria-label="点亮或关闭暖光台灯"></button>
-        <button class="pet-illust-hotspot pet-hs-bed" data-a="pethotspot" data-v="bed" aria-label="点击狗窝让小柴犬休息或叫醒"></button>
-        <button class="pet-illust-hotspot pet-hs-basket" data-a="pethotspot" data-v="basket" aria-label="点击玩具筐滚球玩耍"></button>
+        ${shibaFurnitureHTML(p)}
         <button class="pet-illust-prop pet-illust-ball" data-a="petact" data-v="play" aria-label="滚球">${PET_ILLUST_PROPS_SVG.ball}</button>
         <i class="pet-illust-prop pet-illust-book" aria-hidden="true">${PET_ILLUST_PROPS_SVG.book}</i>
         <button class="pet-illust-prop pet-illust-bowl" data-a="petact" data-v="feed" aria-label="喂食">${PET_ILLUST_PROPS_SVG.bowl}</button>
         <i class="pet-illust-prop pet-illust-tub-front" aria-hidden="true"></i>
         <button class="pet-illust-pet" id="petActor" data-a="${scrubProgress!==null?'petscrubstep':(isSleeping?'petwake':'petpoke')}" aria-label="${isSleeping?'叫醒小柴犬':'摸摸小柴犬'}">
-          <span class="pet-illust-sprite" style="${sp.style}" aria-hidden="true"></span>
+          <span class="pet-illust-sprite" style="${sp.style}" aria-hidden="true">${sp.outfit}</span>
           <span class="pet-illust-zzz" aria-hidden="true"><i>z</i><i>Z</i></span>
           <div class="pet-illust-foam" aria-hidden="true">
             <i style="--x:34%;--y:56%;--w:26%"></i><i style="--x:64%;--y:58%;--w:24%"></i><i style="--x:50%;--y:62%;--w:25%"></i>
@@ -1106,6 +1280,7 @@ export function pagePets(child, state, ui = {}){
             <i style="--x:34%;--y:42%;--w:22%"></i><i style="--x:62%;--y:42%;--w:21%"></i><i style="--x:49%;--y:36%;--w:23%"></i>
           </div>
         </button>
+        ${shibaBedRimHTML(p)}
         <div class="pet-fx-layer" id="petFxLayer"></div>
         <div class="pet-illust-toast" id="petBubble">${esc(initBubble)}</div>
       </div>
@@ -1194,7 +1369,7 @@ export function pagePets(child, state, ui = {}){
     ${foodTray}
   </div>`;
 
-  const wardrobePanel = `<div class="card">
+  const wardrobePanel = isIllustShiba ? shibaWardrobePanel(p) : `<div class="card">
     <div class="card-h"><h2>👕 宠物小衣柜</h2><span style="font-size:12px;color:var(--sub)">${p.wardrobeUnlocked.length}/${Object.keys(PET_WARDROBE).length}</span></div>
     <div class="pet-wardrobe-grid">
       ${Object.values(PET_WARDROBE).map(item => {
@@ -1225,7 +1400,10 @@ export function pagePets(child, state, ui = {}){
     </div>
   </div>`;
 
-  const archivePanel = `<div class="card">
+  const archivePanel = (isIllustShiba ? `<div class="card">
+    <div class="card-h"><h2>宠物昵称</h2></div>
+    <div class="btn-row"><input id="shibaName" aria-label="宠物昵称" maxlength="20" value="${esc(p.name)}"><button class="btn btn-gho" data-a="renameshiba">保存昵称</button></div>
+  </div>` : `<div class="card">
     <div class="card-h"><h2>✨ 寻宝贴纸册</h2><span class="tag">${p.stickers.length}/${PET_STICKERS.length}</span></div>
     <div class="pet-sticker-grid">
       ${PET_STICKERS.map(st => {
@@ -1236,10 +1414,12 @@ export function pagePets(child, state, ui = {}){
         </div>`;
       }).join('')}
     </div>
-  </div>
-  <div class="card">
-    <div class="card-h"><h2>成长路线</h2><span class="tag">${stage.name} · ${stage.acc}</span></div>
-    <div class="pet-growth">${[['新生儿','Lv.1','🥚'],['幼崽期','Lv.2','🎀'],['成长期','Lv.8','🐕'],['成年期','Lv.16','👑'],['大师期','Lv.30','✨']].map((s,i)=>`<div class="pet-stage ${i<=stage.idx?'on':''}"><i></i>${s[2]} ${s[0]}<br>${s[1]}</div>`).join('')}</div>
+  </div>`) + `<div class="card">
+    <div class="card-h"><h2>成长路线</h2><span class="tag">${isIllustShiba ? shibaStageLabel(p.level) : stage.name + ' · ' + stage.acc}</span></div>
+    <div class="pet-growth">${(isIllustShiba
+      ? [[1,'幼崽','🐶'],[6,'开始长个','🐕'],[12,'成长期','🐕'],[16,'成年期','🐾'],[30,'大师期','✨']]
+      : [[1,'新生儿','🥚'],[2,'幼崽期','🎀'],[8,'成长期','🐕'],[16,'成年期','👑'],[30,'大师期','✨']]
+    ).map(([level,name,icon])=>`<div class="pet-stage ${level<=p.level?'on':''}"><i></i>${icon} ${name}<br>Lv.${level}</div>`).join('')}</div>
   </div>
   <div class="card">
     <div class="card-h"><h2>宠物档案</h2></div>

@@ -303,7 +303,7 @@ button.chk.done:hover{opacity:.85}
 /* 精绘小柴犬小屋舞台 */
 .pet-illust-card{padding:12px;gap:10px;min-height:0;background:linear-gradient(180deg,#FFF8EC 0%,#FFF2DE 100%)}
 .pet-illust-stage{
-  position:relative;overflow:hidden;isolation:isolate;aspect-ratio:4/3;border-radius:16px;
+  position:relative;overflow:hidden;isolation:isolate;aspect-ratio:3/2;border-radius:16px;
   background:#ead5ae url('./assets/pets/room.webp') center/cover no-repeat;
   box-shadow:inset 0 0 0 1px rgba(128,82,34,.12);
 }
@@ -313,30 +313,39 @@ button.chk.done:hover{opacity:.85}
 .pet-illust-stage[data-lamp="on"]:before{
   background:radial-gradient(circle at 75% 18%,rgba(255,220,136,.52) 0%,rgba(255,196,102,.24) 24%,rgba(30,42,68,.52) 68%,rgba(20,30,52,.66) 100%);
 }
-.pet-illust-stage[data-scene="sleep"]:before{
-  background:radial-gradient(circle at 75% 18%,rgba(255,214,130,.36) 0%,rgba(36,52,82,.52) 48%,rgba(22,32,54,.68) 100%);
-}
 .pet-illust-stage[data-scene="bath"]{background-image:url('./assets/pets/bath.webp');background-size:cover}
 .pet-illust-stage[data-scene="bath"]:before{background:none}
-.pet-illust-stage[data-scene="bath"] .pet-illust-pet:before{display:none}
+.pet-illust-stage[data-scene="bath"]:not([data-bath-front]) .pet-illust-pet:before{display:none}
+.pet-illust-stage[data-bath-front] .pet-illust-pet{z-index:4}
+.pet-illust-stage[data-bath-front] .pet-illust-toast{bottom:auto;top:53px}
 .pet-illust-stage[data-scene="study"]:before{background:linear-gradient(135deg,rgba(255,246,220,.08),rgba(255,214,148,.22))}
 .pet-illust-top{position:absolute;top:10px;left:10px;right:10px;z-index:5;flex-wrap:wrap}
 .pet-lamp-btn.on{background:#32405e;color:#ffe699}
-.pet-illust-hotspot{
-  position:absolute;z-index:2;border:0;background:transparent;padding:0;cursor:pointer;border-radius:14px;
-  transition:box-shadow .25s ease,background .25s ease;
-}
-.pet-illust-hotspot:hover,.pet-illust-hotspot:focus-visible{
-  background:rgba(255,244,214,.16);box-shadow:0 0 0 2px rgba(255,224,158,.55) inset;outline:none;
-}
-.pet-illust-stage[data-scene="bath"] .pet-illust-hotspot{display:none}
-.pet-hs-lamp{left:68.5%;top:12%;width:13%;height:18%}
-.pet-hs-bed{left:3%;top:39%;width:29%;height:18%}
-.pet-hs-basket{left:82%;top:41%;width:17%;height:23%}
+.shiba-furniture{position:absolute;z-index:1;left:var(--x);bottom:var(--floor);width:var(--w);transform:translateX(-50%);
+  background-color:transparent;background-position:center;background-size:contain;background-repeat:no-repeat;
+  padding:0;border:0;filter:drop-shadow(0 3px 3px #68412457)}
+button.shiba-furniture{cursor:pointer}
+.pet-illust-stage[data-scene="bath"] .shiba-furniture{display:none}
+.shiba-room-rug{--x:51%;--floor:13%;--w:72%;aspect-ratio:600/223;scale:1 .8;transform-origin:bottom;background-image:url('./assets/pets/rug.webp')}
+.shiba-room-bed{--x:26%;--floor:41%;--w:28%;aspect-ratio:511/261}
+.shiba-room-lamp{--x:72%;--floor:75.5%;--w:11%;aspect-ratio:299/359;background-image:url('./assets/pets/lamp.webp')}
+.shiba-room-basket{--x:85%;--floor:34%;--w:13%;aspect-ratio:355/322;background-image:url('./assets/pets/basket.webp')}
+.shiba-bed-rim{z-index:2;pointer-events:none;filter:none;display:none;
+  clip-path:polygon(0 49%,9% 59%,20% 68%,35% 73%,50% 75%,65% 73%,80% 67%,92% 58%,100% 48%,100% 100%,0 100%)}
+.pet-illust-stage[data-in-bed] .shiba-bed-rim{display:block}
+.pet-illust-stage[data-in-bed] .pet-illust-pet:before{opacity:.12}
+.shiba-wear{position:absolute;background-repeat:no-repeat;pointer-events:none}
+.shiba-softcap{background-size:contain;filter:drop-shadow(0 1px 1px #4c211569)}
+.pet-illust-stage:not([data-vest]) .shiba-vest,.pet-illust-stage:not([data-cap]) .shiba-cap,
+.pet-illust-stage:not(:is([data-scene="home"],[data-scene="sleep"])) .shiba-wear{visibility:hidden}
+.shiba-try-options{margin:8px 0 12px}
+.shiba-fitting-thumb{position:relative;display:block;height:68px;aspect-ratio:var(--sprite-aspect);background-repeat:no-repeat}
+.shiba-fitting-thumb[data-item="vest"] .shiba-cap,.shiba-fitting-thumb[data-item="softcap"] .shiba-vest{display:none}
+.shiba-furniture-thumb{width:76px;height:51px;object-fit:contain}
 .pet-illust-pet{
   position:absolute;z-index:2;left:var(--pet-x,50%);top:var(--pet-y,83%);
   width:var(--pet-size,34%);padding:0;background:none;border:0;cursor:pointer;
-  transform:translate(-50%,-97%);transition:left .56s cubic-bezier(.32,.72,.28,1),top .56s cubic-bezier(.32,.72,.28,1),width .45s ease;
+  transform:translate(-50%,-97%);transition:left .56s ease-out,top .56s ease-out,width .56s ease-out;
   touch-action:none;user-select:none;
 }
 .pet-illust-pet:before{
@@ -358,6 +367,9 @@ button.chk.done:hover{opacity:.85}
 .pet-illust-stage[data-pose="chase"] .pet-illust-sprite,
 .pet-illust-stage[data-pose="bedtime"] .pet-illust-sprite{animation:illustBound .27s ease-in-out 2}
 .pet-illust-stage[data-pose="sleep"] .pet-illust-sprite{animation:illustBreathe 4.6s ease-in-out infinite}
+.pet-illust-stage:is([data-pose="bedEnter"],[data-pose="bedExit"]) .pet-illust-pet{transition-duration:.32s}
+.pet-illust-stage:is([data-pose="bedEnter"],[data-pose="bedExit"],[data-pose="bathExit"]) .pet-illust-sprite{animation:illustBound .32s ease-out}
+.pet-illust-stage[data-pose="returning"] .pet-illust-sprite{animation:illustBound .28s ease-in-out 2}
 .pet-illust-stage[data-pose="study"] .pet-illust-sprite{animation:illustBreathe 4.2s ease-in-out infinite}
 .pet-illust-stage[data-pose="dry"] .pet-illust-sprite{animation:illustShake .48s ease-in-out}
 .pet-illust-zzz{position:absolute;top:-14%;right:6%;pointer-events:none;display:none}
@@ -390,7 +402,7 @@ button.chk.done:hover{opacity:.85}
 .pet-illust-stage[data-feed="2"] .pet-illust-bowl .bowl-treat{opacity:.45;transform:translateY(3px) scale(.65)}
 .pet-illust-tub-front{
   z-index:3;inset:0;background:url('./assets/pets/bath.webp') center/cover no-repeat;
-  clip-path:polygon(0 63%,18% 63%,25% 65.4%,36% 66.5%,47% 66.8%,63% 66.7%,72% 66.2%,79% 64.7%,100% 63%,100% 100%,0 100%);
+  clip-path:polygon(27.4% 50.4%,31% 52%,39% 53%,50% 53.3%,61% 53%,68% 52%,71.4% 50.4%,71.4% 73%,27.4% 73%);
 }
 .pet-illust-stage[data-scene="bath"] .pet-illust-tub-front{display:block}
 .pet-illust-foam{position:absolute;inset:0;z-index:2;pointer-events:none;display:none}
@@ -432,6 +444,29 @@ button.chk.done:hover{opacity:.85}
 @keyframes illustShake{25%,75%{transform:rotate(-8deg)}50%{transform:rotate(8deg)}}
 @keyframes illustZzz{0%{transform:translate(0,4px) scale(.75);opacity:0}25%{opacity:.95}100%{transform:translate(10px,-22px) scale(1.12);opacity:0}}
 @keyframes illustWater{0%{transform:translateY(-850%) rotate(18deg);opacity:0}18%,75%{opacity:1}100%{transform:translateY(90%) rotate(18deg);opacity:0}}
+.shiba-study-active{position:absolute;inset:0}
+.shiba-study-frame{position:absolute;background-repeat:no-repeat;opacity:0}
+.shiba-study-frame:first-child{opacity:1}
+.focus-companion{margin-top:10px}
+.focus-companion-room{position:relative;overflow:hidden;aspect-ratio:2/1;border-radius:14px;background:#ead5ae url('./assets/pets/study-room.webp') center bottom/cover}
+.focus-companion-dog{position:absolute;left:48%;bottom:14%;transform:translateX(-50%);z-index:2}
+.focus-companion .pet-illust-book{display:block;left:59%;top:auto;bottom:12%;width:16%}
+.focus-companion-finish{display:none;position:absolute;left:48%;bottom:48%;transform:translateX(-50%);color:#92500c;font-size:24px}
+.focus-companion[data-state="done"] .focus-companion-finish{display:block;animation:illustGreet .6s ease-out}
+.focus-companion[data-state="done"] .focus-companion-dog{transform-origin:75% 90%;animation:shibaFocusFinish .85s ease-out}
+:is(.focus-companion[data-state="active"],.shiba-study-active) .shiba-study-frame:nth-child(1){animation:shibaStudyStill 6s steps(1,end) infinite}
+:is(.focus-companion[data-state="active"],.shiba-study-active) .shiba-study-frame:nth-child(2){animation:shibaStudyBlink 6s steps(1,end) infinite}
+:is(.focus-companion[data-state="active"],.shiba-study-active) .shiba-study-frame:nth-child(3){animation:shibaStudyTailOut 6s steps(1,end) infinite}
+:is(.focus-companion[data-state="active"],.shiba-study-active) .shiba-study-frame:nth-child(4){animation:shibaStudyTailIn 6s steps(1,end) infinite}
+@keyframes shibaStudyStill{0%,56%,87%{opacity:1}52%,73%{opacity:0}}
+@keyframes shibaStudyBlink{0%,56%,100%{opacity:0}52%{opacity:1}}
+@keyframes shibaStudyTailOut{0%,80%,100%{opacity:0}73%{opacity:1}}
+@keyframes shibaStudyTailIn{0%,87%,100%{opacity:0}80%{opacity:1}}
+@keyframes shibaFocusFinish{40%{transform:translate(-50%,-10%) rotate(-4deg)}75%{transform:translate(-50%,-3%) rotate(2deg)}}
+@media(prefers-reduced-motion:reduce){
+  .pet-illust-pet{transition:none}
+  .pet-illust-sprite,.shiba-study-frame,.focus-companion-dog,.focus-companion-finish{animation:none!important}
+}
 .pet-stat-pills{display:grid;grid-template-columns:repeat(5,1fr);gap:6px}
 .pet-stat-pill{background:#FFF8EE;border-radius:10px;padding:5px 4px;text-align:center}
 .pet-stat-pill span{display:block;font-size:10px;color:var(--sub)}
