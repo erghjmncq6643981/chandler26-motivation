@@ -302,6 +302,26 @@ button.chk.done:hover{opacity:.85}
 
 /* 精绘小柴犬小屋舞台 */
 .pet-illust-card{padding:12px;gap:10px;min-height:0;background:linear-gradient(180deg,#FFF8EC 0%,#FFF2DE 100%)}
+.pet-entry-card{padding:clamp(14px,2.3vw,24px)}
+.pet-entry-species{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;margin-bottom:14px}
+.pet-entry-species .pet-item-btn{min-height:61px;display:flex;align-items:center;justify-content:center;gap:7px;padding:8px}
+.pet-entry-species .pi-ic{font-size:1.25rem}
+.pet-entry-label{display:block;margin:0 0 6px;color:var(--sub);font-size:13px;font-weight:600}
+.pet-entry-name{width:100%;padding:10px 12px;border:1px solid #e2e3e8;border-radius:12px;background:#fafafc;margin-bottom:12px;font:inherit}
+.pet-entry-card .btn:disabled{opacity:.55;cursor:not-allowed;box-shadow:none}
+.pet-entry-help{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-top:8px;font-size:12px;color:var(--sub)}
+.pet-entry-preview{pointer-events:none}
+.pet-entry-preview svg,.pet-entry-egg svg{display:block;width:100%;height:auto}
+.pet-entry-stage .pet-entry-egg{width:24%;cursor:pointer}
+.pet-entry-progress{display:block;appearance:none;width:100%;height:9px;border:0;border-radius:99px;background:#f0e5d5;margin:8px 0 12px;overflow:hidden}
+.pet-entry-progress::-webkit-progress-bar{background:#f0e5d5}
+.pet-entry-progress::-webkit-progress-value{background:var(--ora-2)}
+.pet-entry-progress::-moz-progress-bar{background:var(--ora-2)}
+.pet-entry-egg:is(.egg-shake-1,.egg-shake-2){animation:none!important}
+.pet-entry-egg:is(.egg-shake-1,.egg-shake-2) svg{animation:eggShake .45s ease;transform-origin:50% 85%}
+@media(prefers-reduced-motion:reduce){
+  .pet-entry-egg:is(.egg-shake-1,.egg-shake-2) svg{animation:none}
+}
 .pet-illust-stage{
   position:relative;overflow:hidden;isolation:isolate;aspect-ratio:3/2;border-radius:16px;
   background:#ead5ae url('./assets/pets/room.webp') center/cover no-repeat;

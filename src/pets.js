@@ -189,14 +189,17 @@ function shibaOutfitFrames(form, role, name){
   return (vest ? shibaPaintedLayer(SHIBA_ART.vest, vest, 'vest') : '') + capLayer;
 }
 
-function shibaFurnitureHTML(pet){
+function shibaFurnitureHTML(pet, interactive = true){
   const decor = pet.shibaRoom ?? ['bed','lamp','basket','rug'];
   const bed = decor.find(item => item === 'bed' || item === 'bed-cream');
+  const furniture = (slot, label, style = '') => interactive
+    ? `<button class="shiba-furniture shiba-room-${slot}" data-a="pethotspot" data-v="${slot}" aria-label="${label}"${style}></button>`
+    : `<span class="shiba-furniture shiba-room-${slot}"${style} aria-hidden="true"></span>`;
   return [
     decor.includes('rug') && '<span class="shiba-furniture shiba-room-rug"></span>',
-    bed && `<button class="shiba-furniture shiba-room-bed" data-a="pethotspot" data-v="bed" aria-label="让小柴犬休息或叫醒" style="background-image:url(${SHIBA_ROOM_ITEMS[bed].src})"></button>`,
-    decor.includes('lamp') && '<button class="shiba-furniture shiba-room-lamp" data-a="pethotspot" data-v="lamp" aria-label="开关台灯"></button>',
-    decor.includes('basket') && '<button class="shiba-furniture shiba-room-basket" data-a="pethotspot" data-v="basket" aria-label="滚球玩耍"></button>'
+    bed && furniture('bed','让小柴犬休息或叫醒',` style="background-image:url(${SHIBA_ROOM_ITEMS[bed].src})"`),
+    decor.includes('lamp') && furniture('lamp','开关台灯'),
+    decor.includes('basket') && furniture('basket','滚球玩耍')
   ].filter(Boolean).join('');
 }
 
@@ -1178,6 +1181,46 @@ function shibaWardrobePanel(pet){
   </div>`;
 }
 
+function renderPetEntryStage(species, label, soundBtn, eggTaps){
+  const waiting = eggTaps !== undefined;
+  let actor;
+  if (waiting) {
+    actor = `<button class="pet-illust-pet pet-entry-egg" id="petActor" data-a="tapegg" aria-label="轻点宠物蛋">${renderEggSVG(eggTaps)}</button>`;
+  } else if (species.key === 'shiba') {
+    const sp = getShibaSpriteStyle(1);
+    actor = `<div class="pet-illust-pet pet-entry-preview" aria-hidden="true"><span class="pet-illust-sprite" style="${sp.style}"></span></div>`;
+  } else {
+    actor = `<div class="pet-illust-pet pet-entry-preview" aria-hidden="true">${renderPetSVG({species:species.key,level:1,equippedHat:''},'happy')}</div>`;
+  }
+  return `<div class="pet-stage-card pet-illust-card" id="petStageCard">
+    <div class="pet-illust-stage pet-entry-stage" style="--pet-x:51%;--pet-y:78%;--pet-size:27%">
+      <div class="pet-stage-top pet-illust-top"><span class="pet-stage-pill">${esc(label)}</span>${soundBtn}</div>
+      ${shibaFurnitureHTML({},false)}
+      ${actor}
+      <div class="pet-fx-layer" id="petFxLayer"></div>
+    </div>
+  </div>`;
+}
+
+function renderPetAdoption(child, draft, soundBtn){
+  const species = PET_SPECIES[draft?.species] || PET_SPECIES.shiba;
+  const cost = child.preferences.petAdoptionPoints;
+  const missing = Math.max(0,cost - child.points.balance);
+  return `<div class="pet-layout pet-entry-layout">
+    ${renderPetEntryStage(species,species.name,soundBtn)}
+    <section class="card pet-entry-card" aria-labelledby="adoptTitle">
+      <div class="card-h"><h2 id="adoptTitle">领养陪学伙伴</h2><span class="tag">可用 ${child.points.balance} 积分</span></div>
+      <div class="pet-entry-species" aria-label="选择小伙伴">
+        ${Object.values(PET_SPECIES).map(sp=>`<button type="button" class="pet-item-btn ${species.key===sp.key?'equipped':''}" data-a="pickspecies" data-v="${sp.key}" aria-pressed="${species.key===sp.key}"><span class="pi-ic" aria-hidden="true">${sp.icon}</span><span class="pi-name">${sp.name}</span></button>`).join('')}
+      </div>
+      <label class="pet-entry-label" for="adoptInlineName">伙伴昵称</label>
+      <input class="pet-entry-name" type="text" id="adoptInlineName" maxlength="20" value="${esc(draft?.name ?? '小达')}">
+      <button type="button" class="btn btn-pri btn-block" data-a="saveadopt"${missing ? ' disabled aria-describedby="adoptHelp"' : ''}>${cost ? `领养 · ${cost} 积分` : '免费领养'}</button>
+      <div class="pet-entry-help" id="adoptHelp">${missing ? `<span>还差 ${missing} 积分</span><button type="button" class="btn btn-gho btn-sm" data-a="gotab" data-v="home">去做作业</button>` : '<span>领养后，轻点宠物蛋 3 次即可孵化。</span>'}</div>
+    </section>
+  </div>`;
+}
+
 export function pagePets(child, state, ui = {}){
   const p = child.pets[0];
   const hr = new Date().getHours();
@@ -1186,35 +1229,21 @@ export function pagePets(child, state, ui = {}){
   const soundBtn = `<button class="pet-sound-btn" data-a="togglepetsound" title="音效开关">${state.settings.petSoundEnabled?'🔊':'🔇'}</button>`;
   const treats = child.petTreats || 0;
 
-  if(!p){
-    window._adoptSpecies = window._adoptSpecies || 'shiba';
-    const previewPet = { species: window._adoptSpecies, level: 1 };
-    return `<div class="pet-layout">
-      <div class="pet-stage-card ${skyCls}">
-        <div class="pet-ground"></div>
-        <div class="pet-stage-top">
-          <span class="pet-stage-pill">🥚 待领养宠物</span>
-          <div style="display:flex;align-items:center;gap:6px"><span class="pet-stage-pill">🍪 ${treats}口粮</span>${soundBtn}</div>
-        </div>
-        <div class="pet-arena">
-          <div class="pet-bubble">选一只喜欢的伙伴带回家吧！</div>
-          <div class="pet-actor pet-breathe">${renderPetSVG(previewPet, 'happy', '')}</div>
-        </div>
-      </div>
-      <div class="card">
-        <div class="card-h"><h2>领养专属陪学伙伴</h2><span class="tag">可用 ${child.points.balance} 积分</span></div>
-        <label style="display:block;font-size:12px;font-weight:600;color:var(--sub);margin-bottom:8px">选择小伙伴</label>
-        <div class="chips" id="adoptSpeciesChips">
-          ${Object.values(PET_SPECIES).map(sp=>`<button class="chip ${window._adoptSpecies===sp.key?'on':''}" data-a="pickspecies" data-v="${sp.key}">${sp.icon} ${sp.name}</button>`).join('')}
-        </div>
-        <label style="display:block;font-size:12px;font-weight:600;color:var(--sub);margin:10px 0 6px">起个昵称</label>
-        <input type="text" id="adoptInlineName" value="小达" style="width:100%;border:1px solid #E2E3E8;border-radius:12px;padding:10px 12px;font-size:14px;background:#FAFAFC;margin-bottom:14px">
-        <button class="btn btn-pri btn-block" data-a="saveadopt">🥚 ${child.preferences.petAdoptionPoints ? `花费 ${child.preferences.petAdoptionPoints} 积分领养` : '免费领养'}</button>
-      </div>
-    </div>`;
-  }
+  if (!p) return renderPetAdoption(child, ui.adoptionDrafts?.get(child.id), soundBtn);
 
   ensurePetState(p);
+  if (!p.hatched) {
+    const taps = p.eggTaps || 0;
+    return `<div class="pet-layout pet-entry-layout">
+      ${renderPetEntryStage(PET_SPECIES[p.species] || PET_SPECIES.shiba,p.name,soundBtn,taps)}
+      <section class="card pet-entry-card">
+        <div class="card-h"><h2>孵化${esc(p.name)}</h2><span class="tag" role="status">${taps} / 3</span></div>
+        <progress class="pet-entry-progress" max="3" value="${taps}" aria-label="孵化进度"></progress>
+        <p class="pet-entry-label">再轻点宠物蛋 ${3-taps} 次。</p>
+        <button type="button" class="btn btn-pri btn-block" data-a="tapegg">轻点宠物蛋</button>
+      </section>
+    </div>`;
+  }
   syncPetUnlocks(child, p);
   const stage = petStage(p.level);
   const score = Math.round((p.hunger + p.mood + p.clean + p.energy + p.affinity) / 5);
@@ -1308,15 +1337,6 @@ export function pagePets(child, state, ui = {}){
       </div>
       ${statStripHTML}
     </div>`;
-  }
-
-  if(!p.hatched){
-    return `<div class="pet-layout">${stageCard}<div class="card" style="text-align:center;padding:34px 20px">
-      <div style="font-size:44px;margin-bottom:10px">🥚</div>
-      <h2>宠物蛋正在孵化中</h2>
-      <p style="font-size:13px;color:var(--sub);margin:8px 0 18px">轻轻点击左侧的宠物蛋 3 下，迎接你的小伙伴破壳！</p>
-      <button class="btn btn-pri" data-a="tapegg">👆 点一下宠物蛋 (${p.eggTaps||0}/3)</button>
-    </div></div>`;
   }
 
   const wish = getDailyWishStatus(child, p, todayStr());

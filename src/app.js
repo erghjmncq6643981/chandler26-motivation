@@ -61,7 +61,7 @@ let focusTaskId = '';
 let lotteryTimeout = null;
 let settingsSection = '';
 let preferencesChildId = '';
-let petUiState = { foodTrayOpen: false, bathScrubActive: false, bathScrubCount: 0, lampOn: null, sleeping: false };
+let petUiState = { foodTrayOpen: false, bathScrubActive: false, bathScrubCount: 0, lampOn: null, sleeping: false, adoptionDrafts: new Map() };
 let lastScrubPoint = null;
 const CLOUD_SYNC_LOGS_KEY = 'chandler26-ipad-motivation-pwa:cloud-sync-logs';
 let cloudSyncCfg = loadCloudSyncConfig();
@@ -2199,11 +2199,18 @@ document.addEventListener('click', async e => {
     /* 宠物 */
     case 'petsub': S.petSub = v; petUiState.foodTrayOpen = false; saveState(); render(); break;
     case 'togglepetsound': S.settings.petSoundEnabled = !S.settings.petSoundEnabled; saveState(); render(); toast(S.settings.petSoundEnabled?'已开启宠物音效':'已静音'); break;
-    case 'pickspecies': window._adoptSpecies = v; render(); break;
+    case 'pickspecies': {
+      const name = $('#adoptInlineName')?.value ?? '小达';
+      petUiState.adoptionDrafts.set(child.id,{species:v,name});
+      render();
+      document.querySelector(`[data-a="pickspecies"][data-v="${v}"]`)?.focus({preventScroll:true});
+      break;
+    }
     case 'saveadopt': {
       const name = ($('#adoptInlineName')?.value || '').trim() || '小达';
-      const res = startPetAdoption(child, window._adoptSpecies || 'shiba', name);
+      const res = startPetAdoption(child, petUiState.adoptionDrafts.get(child.id)?.species || 'shiba', name);
       if(!res.ok){ toast(res.msg); break; }
+      petUiState.adoptionDrafts.delete(child.id);
       playPetSound('care', S.settings.petSoundEnabled); saveState(); render(); toast('领养成功！轻点宠物蛋破壳吧'); break;
     }
     case 'tapegg': {
@@ -2792,6 +2799,11 @@ document.addEventListener('paste', e => {
 });
 
 document.addEventListener('input', e => {
+  if (e.target.id === 'adoptInlineName' && S) {
+    const {id} = activeChild();
+    const {species = 'shiba'} = petUiState.adoptionDrafts.get(id) || {};
+    petUiState.adoptionDrafts.set(id,{species,name:e.target.value});
+  }
   if(e.target && e.target.id === 'aiRawInput'){ _aiRawText = e.target.value; return; }
   const addF = e.target.closest('[data-addidx]');
   if(addF){ const i=+addF.dataset.addidx, f=addF.dataset.addfield; if(_addItems[i]) _addItems[i][f]=addF.value; return; }
