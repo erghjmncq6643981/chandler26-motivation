@@ -47,7 +47,7 @@ let snapshots = [];
 let migrationBackups = [];
 let currentRevision = 0;
 let saveChain = Promise.resolve(true);
-let swController = null;
+let swRegistration = null;
 let updateAvailable = false;
 let applyingAppUpdate = false;
 const appBuildLabel = document.querySelector('meta[name=app-build]')?.content.slice(0, 7);
@@ -1437,8 +1437,13 @@ document.addEventListener('click', async e => {
     return;
   }
   if (earlyAction === 'checkswupdate') {
-    if (!swController?.supported) { toast('离线单文件模式无需在线更新检查'); return; }
     try {
+      if (!swRegistration && location.protocol !== 'file:') toast('正在连接应用更新服务…');
+      const swController = await ensureOfflineWorker();
+      if (!swController.supported) {
+        toast(location.protocol === 'file:' ? '离线单文件模式无需在线更新检查' : '当前浏览环境无法检查更新，请从 Safari 打开应用');
+        return;
+      }
       const status = await swController.checkForUpdate();
       if (status === 'ready' || status === 'reload') {
         toast('发现新版本，点击「立即安全更新」即可升级');
@@ -1451,10 +1456,14 @@ document.addEventListener('click', async e => {
     return;
   }
   if (earlyAction === 'applyswupdate') {
-    if (!swController?.supported) { toast('离线单文件模式请直接替换 HTML 文件'); return; }
     if (applyingAppUpdate) return;
     applyingAppUpdate = true;
     try {
+      const swController = await ensureOfflineWorker();
+      if (!swController.supported) {
+        toast(location.protocol === 'file:' ? '离线单文件模式请直接替换 HTML 文件' : '当前浏览环境无法激活更新，请从 Safari 打开应用');
+        return;
+      }
       if (['ready','reload'].includes(swController.getUpdateStatus())) {
         if (activeSyncPromise) {
           toast('正在等待云同步完成…');
@@ -1474,6 +1483,8 @@ document.addEventListener('click', async e => {
       if (S) render();
       toast(updateAvailable ? '更新尚未完成，请稍后再试' : status === 'installing'
         ? '正在下载新版，下载完成后会提示更新' : '更新状态已刷新，请检查应用版本');
+    } catch {
+      toast('应用更新失败，请检查网络连接后重试');
     } finally {
       applyingAppUpdate = false;
     }
@@ -2873,6 +2884,19 @@ document.addEventListener('pointermove', e => {
   }
 });
 
+function ensureOfflineWorker() {
+  swRegistration ??= registerOfflineWorker(ready => {
+    if (updateAvailable === ready) return;
+    updateAvailable = ready;
+    if (S) render();
+    if (ready) toast('发现新版本，可点击「立即安全更新」');
+  }).catch(error => {
+    swRegistration = null;
+    throw error;
+  });
+  return swRegistration;
+}
+
 async function start() {
   let rawRecord = null;
   try {
@@ -2928,22 +2952,13 @@ async function start() {
     renderRecoveryScreen(error, rawRecord);
   }
   requestPersistentStorage().catch(error => console.warn('Persistent storage unavailable', error));
+  ensureOfflineWorker().catch(error => console.error('Could not register offline worker', error));
   if (isCloudSyncConfigured(cloudSyncCfg)) {
     const syncedOk = await runCloudSync(false);
     if (!syncedOk && !rawRecord && S) {
       await saveState();
     }
   }
-  registerOfflineWorker(ready => {
-    if (updateAvailable === ready) return;
-    updateAvailable = ready;
-    if (S) render();
-    if (ready) toast('发现新版本，可点击「立即安全更新」');
-  }).then(ctrl => {
-    swController = ctrl;
-  }).catch(error => {
-    console.error('Could not register offline worker', error);
-  });
 }
 
 document.addEventListener('visibilitychange', () => {

@@ -1,5 +1,5 @@
 const cachePrefix = 'ipad-motivation-';
-const cacheName = cachePrefix + '1b5851617a6937b7';
+const cacheName = cachePrefix + '03f37808aa33800d';
 const assets = [
   "./assets/pets/basket.webp",
   "./assets/pets/bath.webp",
@@ -64,7 +64,7 @@ self.addEventListener('install', event => {
 
 self.addEventListener('message', event => {
   if (event.data === 'activate-update') event.waitUntil(self.skipWaiting());
-  if (event.data === 'get-build-version') event.ports[0]?.postMessage('1b5851617a6937b7');
+  if (event.data === 'get-build-version') event.ports[0]?.postMessage('03f37808aa33800d');
 });
 
 self.addEventListener('activate', event => {
