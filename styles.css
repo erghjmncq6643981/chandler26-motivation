@@ -308,6 +308,10 @@ button.chk.done:hover{opacity:.85}
 .pet-entry-species .pi-ic{font-size:1.25rem}
 .pet-entry-label{display:block;margin:0 0 6px;color:var(--sub);font-size:13px;font-weight:600}
 .pet-entry-name{width:100%;padding:10px 12px;border:1px solid #e2e3e8;border-radius:12px;background:#fafafc;margin-bottom:12px;font:inherit}
+.pet-name-form{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:stretch;gap:8px}
+.pet-name-input{min-width:0;width:100%;min-height:44px;padding:10px 12px;border:1px solid #e2e3e8;border-radius:12px;background:#fafafc;color:var(--ink);font:inherit;font-size:16px}
+.pet-name-input:focus{outline:2px solid var(--ora-2);outline-offset:1px;border-color:var(--ora-2);background:#fff}
+.pet-name-form .btn{min-height:44px;padding-inline:18px;white-space:nowrap}
 .pet-entry-card .btn:disabled{opacity:.55;cursor:not-allowed;box-shadow:none}
 .pet-entry-help{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-top:8px;font-size:12px;color:var(--sub)}
 .pet-entry-preview{pointer-events:none}
@@ -671,7 +675,6 @@ button.shiba-furniture{cursor:pointer}
 .decor-ball{right:68px;bottom:76px;font-size:22px}
 
 .pet-wish-card{background:linear-gradient(135deg,#FFFBF2,#FFF3DC);border:1px solid #FFE0B2}
-.pet-food-tray{margin-top:12px;padding:10px 12px;background:#FFFBF4;border:1px solid #FFE6C2;border-radius:14px}
 .pet-scrub-bar{
   display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;
   background:#E3F2FD;border:1px solid #BBDEFB;color:#1565C0;border-radius:12px;

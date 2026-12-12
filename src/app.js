@@ -1,7 +1,7 @@
 import { $, esc, nowStamp, pad, subjTagClass, todayStr, toast, uid } from "./shared.js";
 import { SAMPLE_CN, SAMPLE_EN, SAMPLE_MATH, guessSubjectByText, parseHomeworkText } from "./homework-parser.js";
 import { addTaskRecording, canChildCompleteOnDate, clearTaskRecording, completeTask, firstTaskDate, formatRecordDuration, formatTaskScheduleLabel, getAllTaskRecordings, getTaskAwardedPoints, getTaskDuration, getTaskRecordings, getTaskStatus, getTodayEarnedPoints, HOMEWORK_FREQUENCIES, isReadingTask, isReadingText, recordPointMutation, recordTaskDuration, removeTaskRecording, tasksForDate, uncompleteTask, updateTaskPoints, updateTaskSchedule, WEEKDAY_LABELS } from "./ledger.js";
-import { applyDailyPetDecay, awardPetFocusBonus, canAffordPetAction, claimDailyWish, pagePets, performFreePoke, performPetAction, PET_WARDROBE, playPetSound, previewShibaFit, renderFocusPetCompanion, renderPetSVG, setShibaRoomItem, spawnScrubBubble, startPetAdoption, tapHatchEgg, toggleShibaWear, triggerPetAnimation } from "./pets.js";
+import { applyDailyPetDecay, awardPetFocusBonus, canAffordPetAction, claimDailyWish, pagePets, performFreePoke, performPetAction, PET_SPECIES, PET_WARDROBE, playPetSound, previewShibaFit, renderFocusPetCompanion, renderPetSVG, setShibaRoomItem, spawnScrubBubble, startPetAdoption, tapHatchEgg, toggleShibaWear, triggerPetAnimation } from "./pets.js";
 import { CURRENT_SCHEMA_VERSION, isParentPin, makeDefaultState, makeInitialChild, makeParentAccount, readBackupState, readBackupStateWithMeta, readChildPreferences, SCHOOL_GRADES, schoolGradeValue } from "./model.js";
 import { pagePoints } from "./points-view.js";
 import { openStorage, requestPersistentStorage, registerOfflineWorker } from "./storage.js";
@@ -61,7 +61,8 @@ let focusTaskId = '';
 let lotteryTimeout = null;
 let settingsSection = '';
 let preferencesChildId = '';
-let petUiState = { foodTrayOpen: false, bathScrubActive: false, bathScrubCount: 0, lampOn: null, sleeping: false, adoptionDrafts: new Map() };
+let petUiState = { bathScrubActive: false, bathScrubCount: 0, lampOn: null, sleeping: false, adoptionDrafts: new Map() };
+let petDecayTimer = null;
 let lastScrubPoint = null;
 const CLOUD_SYNC_LOGS_KEY = 'chandler26-ipad-motivation-pwa:cloud-sync-logs';
 let cloudSyncCfg = loadCloudSyncConfig();
@@ -241,6 +242,7 @@ async function runCloudSync(manual = false) {
         applyMergedState: async mergedState => {
           applyingCloudMerge = true;
           S = mergedState;
+          S.children.forEach(child => applyDailyPetDecay(child,todayStr()));
           try { await saveState(); } finally { applyingCloudMerge = false; }
         },
         storage
@@ -1498,7 +1500,7 @@ document.addEventListener('click', async e => {
 
   switch(a){
     case 'closemodal': closeModal(); break;
-    case 'gotab': S.tab = v; settingsSection = ''; petUiState = { ...petUiState, foodTrayOpen: false, bathScrubActive: false, bathScrubCount: 0, sleeping: false }; saveState(); render(); break;
+    case 'gotab': S.tab = v; settingsSection = ''; petUiState = { ...petUiState, bathScrubActive: false, bathScrubCount: 0, sleeping: false }; saveState(); render(); break;
     case 'openchildpicker': openChildPickerModal(); break;
     case 'selectchild': {
       const next = S.children.find(item => item.id === v);
@@ -2197,7 +2199,7 @@ document.addEventListener('click', async e => {
     }
 
     /* 宠物 */
-    case 'petsub': S.petSub = v; petUiState.foodTrayOpen = false; saveState(); render(); break;
+    case 'petsub': S.petSub = v; saveState(); render(); break;
     case 'togglepetsound': S.settings.petSoundEnabled = !S.settings.petSoundEnabled; saveState(); render(); toast(S.settings.petSoundEnabled?'已开启宠物音效':'已静音'); break;
     case 'pickspecies': {
       const name = $('#adoptInlineName')?.value ?? '小达';
@@ -2256,7 +2258,6 @@ document.addEventListener('click', async e => {
         }
         const res = performPetAction(child, 'rest');
         if(!res.ok){ toast(res.msg); break; }
-        petUiState.foodTrayOpen = false;
         petUiState.bathScrubActive = false;
         petUiState.sleeping = true;
         playPetSound(res.leveledUp ? 'levelup' : 'care', S.settings.petSoundEnabled);
@@ -2267,7 +2268,6 @@ document.addEventListener('click', async e => {
       if(v === 'basket'){
         const res = performPetAction(child, 'play');
         if(!res.ok){ toast(res.msg); break; }
-        petUiState.foodTrayOpen = false;
         petUiState.bathScrubActive = false;
         petUiState.sleeping = false;
         playPetSound(res.leveledUp ? 'levelup' : 'care', S.settings.petSoundEnabled);
@@ -2282,25 +2282,17 @@ document.addEventListener('click', async e => {
     case 'petpoke': {
       petUiState.sleeping = false;
       const pokeRes = performFreePoke(child);
+      if (!pokeRes.ok) break;
       playPetSound('poke', S.settings.petSoundEnabled);
-      if(pokeRes.affinityGained > 0) saveState();
+      if(pokeRes.changed) saveState();
       render();
       triggerPetAnimation(child, 'poke');
       break;
     }
     case 'petact': {
-      if(v === 'feed'){
-        const check = canAffordPetAction(child, 'feed');
-        if(!check.ok){ toast('口粮与积分都不足，先去完成任务赚口粮吧'); break; }
-        petUiState.bathScrubActive = false;
-        petUiState.sleeping = false;
-        petUiState.foodTrayOpen = !petUiState.foodTrayOpen;
-        render(); break;
-      }
       if(v === 'bath'){
         const check = canAffordPetAction(child, 'bath');
         if(!check.ok){ toast('口粮与积分都不足，先去完成任务赚口粮吧'); break; }
-        petUiState.foodTrayOpen = false;
         petUiState.sleeping = false;
         petUiState.bathScrubActive = true;
         petUiState.bathScrubCount = 0;
@@ -2313,33 +2305,16 @@ document.addEventListener('click', async e => {
         triggerPetAnimation(child, 'wake');
         break;
       }
-      petUiState.foodTrayOpen = false;
-      petUiState.bathScrubActive = false;
-      const res = performPetAction(child, v);
+      const foodKey = v === 'feed' ? PET_SPECIES[child.pets?.[0]?.species]?.favFood : undefined;
+      const res = performPetAction(child, v,{foodKey});
       if(!res.ok){ toast(res.msg); break; }
+      petUiState.bathScrubActive = false;
       petUiState.sleeping = v === 'rest';
       playPetSound(res.leveledUp ? 'levelup' : 'care', S.settings.petSoundEnabled);
       saveState(); render();
-      triggerPetAnimation(child, v, res.expGain, res.leveledUp, { dailyCapped: res.dailyCapped, freeCompanion: res.freeCompanion });
+      triggerPetAnimation(child, res.isFavoriteFood ? 'feed_fav' : v, res.expGain, res.leveledUp, { food:res.food, dailyCapped:res.dailyCapped, freeCompanion:res.freeCompanion });
       if(res.newSticker) toast(`✨ 寻宝发现新贴纸：${res.newSticker.icon} ${res.newSticker.name}`);
       else if(res.newlyUnlocked?.length) toast(`🎉 解锁新装扮：${res.newlyUnlocked[0]}`);
-      break;
-    }
-    case 'closefoodtray': petUiState.foodTrayOpen = false; render(); break;
-    case 'petfeedfood': {
-      const res = performPetAction(child, 'feed', { foodKey: v });
-      if(!res.ok){ toast(res.msg); break; }
-      petUiState.foodTrayOpen = false;
-      petUiState.sleeping = false;
-      playPetSound(res.leveledUp || res.isFavoriteFood ? 'levelup' : 'care', S.settings.petSoundEnabled);
-      saveState(); render();
-      const animKind = res.isFavoriteFood ? 'feed_fav' : 'feed';
-      triggerPetAnimation(child, animKind, res.expGain, res.leveledUp, { food: res.food, dailyCapped: res.dailyCapped });
-      if(res.isFavoriteFood){
-        toast(res.expGain > 0 ? `★ 吃到最爱 ${res.food.name}！+${res.expGain} EXP` : `★ 吃到最爱 ${res.food.name}！（今日成长已满）`);
-      } else if(res.newSticker) {
-        toast(`✨ 寻宝发现新贴纸：${res.newSticker.icon} ${res.newSticker.name}`);
-      }
       break;
     }
     case 'petscrubcancel': petUiState = { ...petUiState, bathScrubActive: false, bathScrubCount: 0 }; render(); break;
@@ -2390,15 +2365,10 @@ document.addEventListener('click', async e => {
       }
       break;
     }
-    case 'shibafitlevel':
     case 'shibafitpose': {
-      const pet = child.pets?.[0];
-      const selectedLevel = Number(document.querySelector('[data-a=shibafitlevel][aria-pressed=true]')?.dataset.v);
-      const level = a === 'shibafitlevel' ? Number(v) : selectedLevel || pet?.level || 1;
-      const pose = a === 'shibafitpose' ? v : document.querySelector('[data-a=shibafitpose][aria-pressed=true]')?.dataset.v || 'stand';
-      previewShibaFit(pet, level, pose);
-      for (const button of document.querySelectorAll('[data-a=shibafitlevel],[data-a=shibafitpose]')) {
-        const on = button.dataset.v === (button.dataset.a === 'shibafitlevel' ? String(level) : pose);
+      previewShibaFit(child.pets?.[0], v);
+      for (const button of document.querySelectorAll('[data-a=shibafitpose]')) {
+        const on = button.dataset.v === v;
         button.classList.toggle('on',on);
         button.setAttribute('aria-pressed',String(on));
       }
@@ -2409,15 +2379,6 @@ document.addEventListener('click', async e => {
         if (v === 'lamp') petUiState.lampOn = false;
         saveState(); render();
       }
-      break;
-    }
-    case 'renameshiba': {
-      const pet = child.pets?.[0];
-      const name = $('#shibaName')?.value.trim().slice(0,20);
-      if (pet?.species !== 'shiba' || !name) { toast('请输入宠物昵称'); break; }
-      pet.name = name;
-      pet.updatedAt = Date.now();
-      saveState(); render(); toast('宠物昵称已保存');
       break;
     }
     case 'toggledecor': {
@@ -2783,6 +2744,24 @@ document.addEventListener('click', async e => {
   }
 });
 
+document.addEventListener('submit', async e => {
+  if (e.target.id !== 'shibaNameForm') return;
+  e.preventDefault();
+  if (!S || replacingState) return;
+  const pet = activeChild().pets?.[0];
+  const name = $('#shibaName').value.trim().slice(0,20);
+  if (pet?.species !== 'shiba' || !name) {
+    toast('请输入宠物昵称');
+    return;
+  }
+  pet.name = name;
+  pet.updatedAt = Date.now();
+  if (await saveState()) {
+    render();
+    toast('宠物昵称已保存');
+  }
+});
+
 /* 监听粘贴即自动解析 */
 document.addEventListener('paste', e => {
   if(e.target && e.target.id === 'aiRawInput'){
@@ -2909,6 +2888,25 @@ function ensureOfflineWorker() {
   return swRegistration;
 }
 
+function refreshPetDecay(){
+  if(!S || replacingState) return;
+  const today = todayStr();
+  const changed = S.children.map(child => applyDailyPetDecay(child,today)).some(Boolean);
+  if (!changed) return;
+  saveState();
+  if (S.tab === 'pets') render();
+}
+
+function schedulePetDecay(){
+  clearTimeout(petDecayTimer);
+  const nextDay = new Date();
+  nextDay.setHours(24,0,0,0);
+  petDecayTimer = setTimeout(() => {
+    refreshPetDecay();
+    schedulePetDecay();
+  },nextDay.getTime() - Date.now());
+}
+
 async function start() {
   let rawRecord = null;
   try {
@@ -2951,6 +2949,7 @@ async function start() {
     state.children.forEach(child => applyDailyPetDecay(child, todayStr()));
     if (!['care', 'wardrobe', 'archive'].includes(state.petSub)) state.petSub = 'care';
     S = state;
+    schedulePetDecay();
     timerState.seconds = activeChild().focusConfig.minutes * 60;
     render();
     if (rawRecord || !isCloudSyncConfigured(cloudSyncCfg)) {
@@ -2974,8 +2973,10 @@ async function start() {
 }
 
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && S && isCloudSyncConfigured(cloudSyncCfg)) {
-    runCloudSync(false);
+  if (document.visibilityState === 'visible' && S) {
+    refreshPetDecay();
+    schedulePetDecay();
+    if (isCloudSyncConfigured(cloudSyncCfg)) runCloudSync(false);
   }
 });
 window.addEventListener('online', () => {

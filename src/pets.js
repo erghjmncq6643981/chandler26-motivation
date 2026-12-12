@@ -376,20 +376,30 @@ export function syncPetUnlocks(child, pet, today = todayStr()) {
 }
 
 export function applyDailyPetDecay(child, today){
-  if(!child || !Array.isArray(child.pets)) return;
-  child.pets.forEach(pet => {
+  let changed = false;
+  const midnight = new Date(today + 'T00:00:00').getTime();
+  for (const pet of child?.pets || []) {
     ensurePetState(pet, today);
-    if(pet.hatched === false) return;
-    if(pet.lastVisitDate && pet.lastVisitDate < today){
-      const d1 = new Date(pet.lastVisitDate + 'T00:00:00');
-      const d2 = new Date(today + 'T00:00:00');
-      const diff = Math.min(5, Math.max(1, Math.round((d2 - d1) / 86400000)));
-      pet.hunger = Math.max(20, (pet.hunger ?? 65) - 12 * diff);
-      pet.energy = Math.max(20, (pet.energy ?? 80) - 10 * diff);
+    if (pet.hatched === false) continue;
+    if (pet.lastVisitDate >= today) {
+      if (syncPetUnlocks(child,pet,today).length) changed = true;
+      continue;
+    }
+    const previousDay = Date.parse((pet.lastVisitDate || '') + 'T00:00:00Z');
+    const days = Number.isFinite(previousDay) ? Math.min(5, (Date.parse(today + 'T00:00:00Z') - previousDay) / 86400000) : 0;
+    if (days > 0) {
+      for (const [stat, rate, initial, floor] of [['hunger',12,65,20],['energy',10,80,20],['clean',6,80,30],['mood',4,80,40]]) {
+        const value = pet[stat] ?? initial;
+        pet[stat] = Math.min(value, Math.max(floor, value - rate * days));
+      }
     }
     pet.lastVisitDate = today;
+    // Stamp the day boundary so background decay cannot outrank newer same-day care.
+    pet.updatedAt = Math.max(pet.updatedAt || 0,midnight);
     syncPetUnlocks(child, pet);
-  });
+    changed = true;
+  }
+  return changed;
 }
 
 function getPetMood(pet, score){
@@ -692,12 +702,18 @@ export function performFreePoke(child, today = todayStr()){
   if(!pet || pet.hatched === false) return { ok:false, affinityGained:0, pokesToday:0 };
   ensurePetState(pet, today);
   let affinityGained = 0;
-  if(pet.dailyPokeCount < 3){
+  const firstPoke = !pet.dailyWish.actionsToday.includes('poke');
+  if (firstPoke) pet.dailyWish.actionsToday.push('poke');
+  const grantsAffinity = pet.dailyPokeCount < 3;
+  if(grantsAffinity){
     pet.dailyPokeCount += 1;
-    pet.affinity = Math.min(100, (pet.affinity ?? 70) + 2);
-    affinityGained = 2;
+    const before = pet.affinity ?? 70;
+    pet.affinity = Math.min(100,before + 2);
+    affinityGained = pet.affinity - before;
   }
-  return { ok:true, affinityGained, pokesToday: pet.dailyPokeCount };
+  const changed = firstPoke || grantsAffinity;
+  if (changed) pet.updatedAt = Date.now();
+  return { ok:true, changed, affinityGained, pokesToday: pet.dailyPokeCount };
 }
 
 export function getDailyWishStatus(child, pet, today = todayStr()){
@@ -719,10 +735,10 @@ export function getDailyWishStatus(child, pet, today = todayStr()){
     },
     {
       id: 'wish_habit_hug',
-      title: '打卡 1 个习惯并拥抱或玩耍 1 次',
+      title: '打卡 1 个习惯并摸头或玩耍 1 次',
       desc: '坚持好习惯，我们一起开心玩',
       studyDone: doneHabits >= 1 || doneTasks >= 1,
-      careDone: actionsToday.includes('hug') || actionsToday.includes('play')
+      careDone: actionsToday.some(action => ['poke','hug','play'].includes(action))
     },
     {
       id: 'wish_study_care',
@@ -865,7 +881,7 @@ function applyShibaStageVisual(stage, pet, opts = {}){
   const facing = opts.facing ?? 1;
   const x = opts.x ?? SHIBA_RUG.x;
   const y = opts.y ?? SHIBA_RUG.y;
-  const level = opts.level || pet.level;
+  const level = pet.level;
   const sp = getShibaSpriteStyle(level, pose, facing, opts.frame);
   const depth = scene === 'sleep' ? Math.max(0, Math.min(1,(SHIBA_RUG.y-y)/(SHIBA_RUG.y-SHIBA_BED.y))) : 0;
   const atBed = scene === 'sleep' && x === SHIBA_BED.x && y === SHIBA_BED.y;
@@ -901,26 +917,19 @@ function shibaStageFrames(stage, pet, opts, atlas, sequence, finish){
 
 const SHIBA_TOUCH = [['tilt',155],['nuzzle',240],['wagLeft',125],['wagRight',125],['wagLeft',125],['wagRight',155]];
 
-export function previewShibaFit(pet, level, pose){
+export function previewShibaFit(pet, pose){
   const stage = $('#petIllustStage');
   if (!stage || pet?.species !== 'shiba') return;
   clearPetChoreoTimers();
-  const previewLabel = stage.querySelector('.shiba-level-label');
-  if (previewLabel) previewLabel.textContent = '试穿 Lv.' + level;
-  const standing = getShibaSpriteStyle(level);
-  for (const thumb of document.querySelectorAll('.shiba-fitting-thumb')) {
-    thumb.setAttribute('style',standing.style);
-    thumb.innerHTML = standing.outfit;
-  }
   if (pose === 'tilt') {
-    const atlas = SHIBA_ART.touch[getShibaVisualGrowth(level).art];
-    applyShibaStageVisual(stage, pet, {level, scene:'home', pose:'tilt', frame:{atlas,name:'tilt',role:'touch'}});
+    const atlas = SHIBA_ART.touch[getShibaVisualGrowth(pet.level).art];
+    applyShibaStageVisual(stage, pet, {scene:'home', pose:'tilt', frame:{atlas,name:'tilt',role:'touch'}});
     return;
   }
   const bed = stage.querySelector('.shiba-room-bed');
   applyShibaStageVisual(stage, pet, pose === 'sleep'
-    ? {level, scene:'sleep', pose:'sleep', facing:-1, ...(bed ? SHIBA_BED : SHIBA_RUG)}
-    : {level, scene:'home', pose:'idle', ...SHIBA_RUG});
+    ? {scene:'sleep', pose:'sleep', facing:-1, ...(bed ? SHIBA_BED : SHIBA_RUG)}
+    : {scene:'home', pose:'idle', ...SHIBA_RUG});
 }
 
 export function triggerPetAnimation(child, kind, expGain=0, leveledUp=false, extra={}){
@@ -1159,9 +1168,6 @@ function shibaWardrobePanel(pet){
   const decor = pet.shibaRoom ?? ['bed','lamp','basket','rug'];
   return `<div class="card">
     <div class="card-h"><h2>试穿</h2></div>
-    <div class="chips shiba-try-options" aria-label="试穿等级">
-      ${[1,6,12].map(level => `<button class="chip" aria-pressed="false" data-a="shibafitlevel" data-v="${level}">Lv.${level}</button>`).join('')}
-    </div>
     <div class="pet-wardrobe-grid">
       ${Object.entries(SHIBA_WARDROBE).map(([key,item]) => {
         const on = pet[item.field] === key;
@@ -1252,7 +1258,6 @@ export function pagePets(child, state, ui = {}){
   const dailyExpState = getPetDailyExpState(p);
   const logs = child.petLogs.filter(l => l.petId === p.id);
   const spObj = PET_SPECIES[p.species] || PET_SPECIES.shiba;
-  const favFoodObj = PET_FOODS[spObj.favFood];
   const scrubProgress = ui.bathScrubActive ? (ui.bathScrubCount || 0) : null;
   const isIllustShiba = p.hatched && p.species === 'shiba';
   const decor = p.shibaRoom ?? ['bed','lamp','basket','rug'];
@@ -1350,16 +1355,6 @@ export function pagePets(child, state, ui = {}){
     ${wish.ready ? `<button class="btn btn-pri btn-sm btn-block" style="margin-top:10px" data-a="claimpetwish">🎁 领取${dailyExpState.isFull ? '免费口粮与寻宝贴纸' : ' +25 EXP 与寻宝贴纸'}</button>` : ''}
   </div>`;
 
-  const foodTray = ui.foodTrayOpen ? `<div class="pet-food-tray">
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;font-size:12px;font-weight:700;color:#7A5A28">
-      <span>选择喂食美味（${p.favFoodDiscovered ? `已知最爱：${favFoodObj.icon} ${favFoodObj.name}` : '猜猜它最爱吃什么？'}）</span>
-      <button class="link-btn" data-a="closefoodtray">收起</button>
-    </div>
-    <div class="chips" style="margin:0">${Object.values(PET_FOODS).map(f =>
-      `<button class="chip" data-a="petfeedfood" data-v="${f.key}">${f.icon} ${f.name}</button>`
-    ).join('')}</div>
-  </div>` : '';
-
   const scrubBar = ui.bathScrubActive ? `<div class="pet-scrub-bar">
     <span>🫧 滑动宠物身体或点击搓泡泡 (${scrubProgress}/3)</span>
     <div style="display:flex;gap:6px">
@@ -1373,11 +1368,12 @@ export function pagePets(child, state, ui = {}){
     <div class="card-h"><h2>互动照顾</h2><span style="font-size:12px;color:var(--sub)">${dailyExpState.isFull ? '今日成长已满 · 免费陪伴畅玩' : `优先使用免费口粮 🍪 ${treats}`}</span></div>
     ${scrubBar}
     <div class="pet-actions">
-      ${PET_ACTIONS.map(a => {
+      ${PET_ACTIONS.filter(a => a.key !== 'hug').map(a => {
         const isFreeComp = dailyExpState.isFull && PET_FREE_WHEN_CAPPED.has(a.key);
         const useTreat = treats >= a.treatCost;
         const costLabel = isFreeComp ? '免费陪伴' : (useTreat ? `🍪 ${a.treatCost}口粮` : `◈ ${a.cost}积分`);
-        const expLabel = dailyExpState.isFull ? '陪伴互动' : `+${a.exp} EXP`;
+        const exp = Math.min(dailyExpState.remaining,a.exp + (a.key === 'feed' ? 5 : 0));
+        const expLabel = dailyExpState.isFull ? '陪伴互动' : `+${exp} EXP`;
         return `<button class="pet-action" data-a="petact" data-v="${a.key}">
           <div style="font-size:26px">${a.icon}</div>
           <div style="font-size:13px;font-weight:700;margin-top:4px">${a.name}</div>
@@ -1385,8 +1381,8 @@ export function pagePets(child, state, ui = {}){
           <div style="font-size:10px;color:${dailyExpState.isFull?'var(--sub)':'var(--green)'}">${expLabel}</div>
         </button>`;
       }).join('')}
+      <button class="pet-action" data-a="petpoke"><div style="font-size:26px">🐾</div><div style="font-size:13px;font-weight:700;margin-top:4px">摸头</div><div style="font-size:11px;color:var(--green);font-weight:700">免费陪伴</div></button>
     </div>
-    ${foodTray}
   </div>`;
 
   const wardrobePanel = isIllustShiba ? shibaWardrobePanel(p) : `<div class="card">
@@ -1421,8 +1417,11 @@ export function pagePets(child, state, ui = {}){
   </div>`;
 
   const archivePanel = (isIllustShiba ? `<div class="card">
-    <div class="card-h"><h2>宠物昵称</h2></div>
-    <div class="btn-row"><input id="shibaName" aria-label="宠物昵称" maxlength="20" value="${esc(p.name)}"><button class="btn btn-gho" data-a="renameshiba">保存昵称</button></div>
+    <div class="card-h"><h2><label for="shibaName">宠物昵称</label></h2></div>
+    <form id="shibaNameForm" class="pet-name-form">
+      <input id="shibaName" class="pet-name-input" type="text" maxlength="20" enterkeyhint="done" autocomplete="off" value="${esc(p.name)}">
+      <button class="btn btn-pri" type="submit">保存</button>
+    </form>
   </div>` : `<div class="card">
     <div class="card-h"><h2>✨ 寻宝贴纸册</h2><span class="tag">${p.stickers.length}/${PET_STICKERS.length}</span></div>
     <div class="pet-sticker-grid">
