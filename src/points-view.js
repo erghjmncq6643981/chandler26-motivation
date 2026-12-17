@@ -1,5 +1,5 @@
-import { esc, subjTagClass, todayStr } from "./shared.js";
-import { firstTaskDate, formatRecordDuration, getNetEarnedPoints, getNetSpentPoints, getTaskAwardedPoints, getTaskDuration, getTaskRecordings, getTaskStatus, getTodayEarnedPoints, taskOccursOn, tasksForDate } from "./ledger.js";
+import { esc, photoIconSvg, subjTagClass, todayStr } from "./shared.js";
+import { firstTaskDate, formatRecordDuration, getNetEarnedPoints, getNetSpentPoints, getTaskAwardedPoints, getTaskDuration, getTaskPhotos, getTaskRecordings, getTaskStatus, getTodayEarnedPoints, isPhotoExpired, isRecordingExpired, taskOccursOn, tasksForDate } from "./ledger.js";
 
 export function pagePoints(child, state){
   const isParent = state.role === 'parent';
@@ -80,10 +80,20 @@ export function pagePoints(child, state){
             const dur = getTaskDuration(t, d);
             const recs = getTaskRecordings(t, d);
             const totalRecSec = recs.reduce((sum, item) => sum + (Number(item.durationSec) || 0), 0);
+            const allPurged = recs.length > 0 && recs.every(item => item.audioPurged || isRecordingExpired(item, d));
             const recBadge = recs.length
-              ? `<button class="rec-btn has-rec" data-a="openrecordmodal" data-v="${esc(t.id)}" data-date="${esc(d)}">🎧 ${recs.length > 1 ? `${recs.length}段 ` : ''}${formatRecordDuration(totalRecSec)}</button>`
+              ? (allPurged
+                ? `<button class="rec-btn rec-purged" data-a="openrecordmodal" data-v="${esc(t.id)}" data-date="${esc(d)}">🎧 已录·已清理</button>`
+                : `<button class="rec-btn has-rec" data-a="openrecordmodal" data-v="${esc(t.id)}" data-date="${esc(d)}">🎧 ${recs.length > 1 ? `${recs.length}段 ` : ''}${formatRecordDuration(totalRecSec)}</button>`)
               : '';
-            return `<div style="padding:8px 10px;background:#FAFAFC;border-radius:10px;margin-bottom:6px;display:flex;align-items:center;gap:8px;font-size:13px"><span>${completed?'✅':'⏳'}</span><span class="tag ${subjTagClass(t.subject)}">${esc(t.subject)}</span><span style="flex:1;overflow-wrap:anywhere">${esc(t.title)}</span>${recBadge}${dur?`<span class="tag gray">⏱ ${dur}分钟</span>`:''}<span style="color:var(--sub);font-size:11px">+${points}</span></div>`;
+            const photos = getTaskPhotos(t, d);
+            const allPhotosPurged = photos.length > 0 && photos.every(item => item.photoPurged || isPhotoExpired(item, d));
+            const photoBadge = photos.length
+              ? (allPhotosPurged
+                ? `<button class="photo-btn rec-purged" data-a="openphotomodal" data-v="${esc(t.id)}" data-date="${esc(d)}" aria-label="查看作业照片状态" title="已清理">${photoIconSvg(13)}<span>已清理</span></button>`
+                : `<button class="photo-btn has-photo" data-a="openphotomodal" data-v="${esc(t.id)}" data-date="${esc(d)}" aria-label="查看作业照片（${photos.length}张）" title="查看作业照片">${photoIconSvg(13)}<span>${photos.length}</span></button>`)
+              : '';
+            return `<div style="padding:8px 10px;background:#FAFAFC;border-radius:10px;margin-bottom:6px;display:flex;align-items:center;gap:8px;font-size:13px"><span>${completed?'✅':'⏳'}</span><span class="tag ${subjTagClass(t.subject)}">${esc(t.subject)}</span><span style="flex:1;overflow-wrap:anywhere">${esc(t.title)}</span>${recBadge}${photoBadge}${dur?`<span class="tag gray">⏱ ${dur}分钟</span>`:''}<span style="color:var(--sub);font-size:11px">+${points}</span></div>`;
           }).join('')}
         </div>`;
       }).join('') : '<div class="empty"><p>没有匹配记录</p></div>'}

@@ -129,12 +129,15 @@ function normalizeTask(task = {}) {
     ...(weekdays ? { weekdays } : {}),
     status: task.status === 'done' ? 'done' : 'pending',
     ...(typeof task.needRecording === 'boolean' ? { needRecording: task.needRecording } : {}),
+    ...(typeof task.needPhoto === 'boolean' ? { needPhoto: task.needPhoto } : {}),
     completions: asPlainObject(task.completions),
     completionMeta: asPlainObject(task.completionMeta),
     awardedPoints: asPlainObject(task.awardedPoints),
     durations: asPlainObject(task.durations),
     recordings: asPlainObject(task.recordings),
     recordingTombstones: asPlainObject(task.recordingTombstones),
+    photos: asPlainObject(task.photos),
+    photoTombstones: asPlainObject(task.photoTombstones),
     updatedAt: asNonNegInt(task.updatedAt, 0, Number.MAX_SAFE_INTEGER)
   };
 }

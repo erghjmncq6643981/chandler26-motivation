@@ -1,5 +1,5 @@
 import { readBackupStateWithMeta } from "./model.js";
-import { getAllTaskRecordings } from "./ledger.js";
+import { getAllTaskPhotoEntries, getAllTaskRecordingEntries, getRecordingTimestamp, isPhotoExpired, isRecordingExpired, markPhotoPurged, markRecordingAudioPurged, pruneExpiredPhotos, pruneExpiredRecordings } from "./ledger.js";
 import { extractSyncPayload, mergeFamilyStates } from "./sync-merge.js";
 
 const CLOUD_SYNC_STORAGE_KEY = 'chandler26-ipad-motivation-pwa:cloud-sync-v1';
@@ -188,7 +188,20 @@ export async function downloadRecordingFromCloud(cfg, remotePath) {
     method: 'GET',
     headers: cloudHeaders(cfg)
   });
-  if (!resp.ok) throw new Error(`录音下载失败 (${resp.status})`);
+  if (!resp.ok) {
+    const errBody = await resp.text().catch(() => '');
+    const isNotFound = resp.status === 404 || (resp.status === 400 && /not[_\s-]?found|no such|object not found/i.test(errBody));
+    if (isNotFound) {
+      const err = new Error('云端录音文件不存在');
+      err.code = 'AUDIO_NOT_FOUND';
+      err.status = resp.status;
+      throw err;
+    }
+    const err = new Error(`录音下载失败 (${resp.status})`);
+    err.code = 'AUDIO_DOWNLOAD_FAILED';
+    err.status = resp.status;
+    throw err;
+  }
   return resp.blob();
 }
 
@@ -200,28 +213,216 @@ export async function deleteRecordingFromCloud(cfg, remotePath) {
   }).catch(() => {});
 }
 
-async function syncPendingAudioUploads(cfg, state, storage) {
-  let uploadedCount = 0;
-  if (!storage?.getMediaBlob) return uploadedCount;
-  for (const child of state.children || []) {
-    for (const task of child.tasks || []) {
-      for (const rec of getAllTaskRecordings(task)) {
-        if (!rec || !rec.blobId || rec.remotePath) continue;
-        const media = await storage.getMediaBlob(rec.blobId).catch(() => null);
-        if (media?.blob instanceof Blob) {
-          try {
-            rec.remotePath = await uploadRecordingToCloud(cfg, {
-              id: rec.blobId,
-              blob: media.blob,
-              mimeType: rec.mimeType || media.mimeType
-            });
-            uploadedCount += 1;
-          } catch {}
-        }
+const cloudAudioDownloads = new Map();
+
+async function cloudEnsureMediaCached(config, meta, storage, fallbackMime, extraFields = {}) {
+  const blobId = meta?.blobId || '';
+  if (!blobId) return { ok: false, notFound: false, error: '文件标识缺失' };
+  const cached = await storage?.getMediaBlob?.(blobId).catch(() => null);
+  if (cached?.blob instanceof Blob || cached?.dataUrl) {
+    return { ok: true, media: cached, fromCache: true };
+  }
+  if (!meta?.remotePath || !isCloudSyncConfigured(config)) {
+    return { ok: false, notFound: false, error: '' };
+  }
+  if (cloudAudioDownloads.has(blobId)) {
+    return cloudAudioDownloads.get(blobId);
+  }
+  const job = (async () => {
+    try {
+      const blob = await downloadRecordingFromCloud(config, meta.remotePath);
+      const mimeType = meta.mimeType || blob?.type || fallbackMime;
+      const entry = {
+        id: blobId,
+        blob,
+        mimeType,
+        createdAt: meta.recordedAt || meta.capturedAt || '',
+        ...extraFields
+      };
+      const media = storage?.saveMediaBlob ? await storage.saveMediaBlob(entry) : entry;
+      return { ok: true, media, fromCache: false };
+    } catch (err) {
+      return {
+        ok: false,
+        notFound: err?.code === 'AUDIO_NOT_FOUND',
+        error: err?.message || '下载失败'
+      };
+    } finally {
+      cloudAudioDownloads.delete(blobId);
+    }
+  })();
+  cloudAudioDownloads.set(blobId, job);
+  return job;
+}
+
+export async function ensureRecordingBlobCached({ config, rec, storage }) {
+  return cloudEnsureMediaCached(config, rec, storage, 'audio/mp4', { durationSec: rec?.durationSec || 0 });
+}
+
+export async function ensurePhotoBlobCached({ config, photo, storage }) {
+  return cloudEnsureMediaCached(config, photo, storage, 'image/jpeg', { width: photo?.width || 0, height: photo?.height || 0 });
+}
+
+function cloudFindLiveMedia(state, field, childId, taskId, dateStr, blobId) {
+  const child = (state?.children || []).find(c => c.id === childId);
+  const task = child ? (child.tasks || []).find(t => t.id === taskId) : null;
+  if (!task) return null;
+  const raw = task[field]?.[dateStr];
+  const list = Array.isArray(raw) ? raw : (raw && typeof raw === 'object' ? [raw] : []);
+  const item = list.find(x => x && x.blobId === blobId) || null;
+  if (!item) return null;
+  return { child, task, item };
+}
+
+async function cloudRunWithConcurrency(items, limit, worker) {
+  if (!items.length) return;
+  let index = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (index < items.length) {
+      const current = items[index++];
+      await worker(current);
+    }
+  });
+  await Promise.all(workers);
+}
+
+export async function syncAudioAssetsInBackground({
+  config,
+  getLocalState,
+  applyAudioStateMutation,
+  storage,
+  onClipUpdate,
+  now = Date.now(),
+  skipPrefetch = false
+}) {
+  const state = getLocalState?.();
+  if (!state) return { expiredCount: 0, uploadedCount: 0, prefetchedCount: 0, purgedRemoteCount: 0 };
+
+  const online = typeof navigator === 'undefined' || navigator.onLine !== false;
+  const cloudReady = isCloudSyncConfigured(config) && online;
+
+  const recPrune = pruneExpiredRecordings(state, now);
+  const photoPrune = pruneExpiredPhotos(state, now);
+  const purgedBlobIds = [...new Set([...recPrune.purgedBlobIds, ...photoPrune.purgedBlobIds])];
+  const expiredItems = [...recPrune.expiredItems, ...photoPrune.expiredItems];
+  const expiredCount = recPrune.changedCount + photoPrune.changedCount;
+
+  for (const id of purgedBlobIds) {
+    await storage?.deleteMediaBlob?.(id).catch(() => {});
+  }
+  if (cloudReady) {
+    for (const item of expiredItems) {
+      if (item.remotePath) {
+        await deleteRecordingFromCloud(config, item.remotePath);
       }
     }
   }
-  return uploadedCount;
+  if (expiredCount > 0) {
+    await applyAudioStateMutation?.({ needsCloudSync: cloudReady });
+  }
+
+  let uploadedCount = 0;
+  let prefetchedCount = 0;
+  let purgedRemoteCount = 0;
+
+  if (!cloudReady || !storage?.getMediaBlob) {
+    return { expiredCount, uploadedCount, prefetchedCount, purgedRemoteCount };
+  }
+
+  const uploadCandidates = [];
+  for (const child of getLocalState()?.children || []) {
+    for (const task of child?.tasks || []) {
+      for (const { dateStr, rec } of getAllTaskRecordingEntries(task)) {
+        if (!rec || !rec.blobId || rec.remotePath || rec.audioPurged || isRecordingExpired(rec, dateStr, now)) continue;
+        uploadCandidates.push({ kind: 'rec', field: 'recordings', childId: child.id, taskId: task.id, dateStr, meta: rec, ts: getRecordingTimestamp(rec, dateStr) });
+      }
+      for (const { dateStr, photo } of getAllTaskPhotoEntries(task)) {
+        if (!photo || !photo.blobId || photo.remotePath || photo.photoPurged || isPhotoExpired(photo, dateStr, now)) continue;
+        uploadCandidates.push({ kind: 'photo', field: 'photos', childId: child.id, taskId: task.id, dateStr, meta: photo, ts: getRecordingTimestamp(photo, dateStr) });
+      }
+    }
+  }
+  uploadCandidates.sort((a, b) => b.ts - a.ts);
+
+  for (const entry of uploadCandidates) {
+    const media = await storage.getMediaBlob(entry.meta.blobId).catch(() => null);
+    if (!(media?.blob instanceof Blob)) continue;
+    try {
+      const remotePath = await uploadRecordingToCloud(config, {
+        id: entry.meta.blobId,
+        blob: media.blob,
+        mimeType: entry.meta.mimeType || media.mimeType
+      });
+      if (!remotePath) continue;
+      const live = cloudFindLiveMedia(getLocalState(), entry.field, entry.childId, entry.taskId, entry.dateStr, entry.meta.blobId);
+      const purgedFlag = entry.kind === 'photo' ? live?.item?.photoPurged : live?.item?.audioPurged;
+      if (live && !purgedFlag) {
+        live.item.remotePath = remotePath;
+        const stamp = Date.now();
+        live.task.updatedAt = Math.max(Number(live.task.updatedAt) || 0, stamp);
+        live.child.updatedAt = Math.max(Number(live.child.updatedAt) || 0, stamp);
+        uploadedCount += 1;
+        onClipUpdate?.(entry.meta.blobId, 'uploaded');
+      }
+    } catch {}
+  }
+
+  if (uploadedCount > 0) {
+    await applyAudioStateMutation?.({ needsCloudSync: true });
+  }
+
+  const saveData = Boolean(typeof navigator !== 'undefined' && navigator.connection?.saveData);
+  if (!skipPrefetch && !saveData) {
+    const seenBlobs = new Set();
+    const prefetchCandidates = [];
+    for (const child of getLocalState()?.children || []) {
+      for (const task of child?.tasks || []) {
+        for (const { dateStr, rec } of getAllTaskRecordingEntries(task)) {
+          if (!rec || !rec.blobId || !rec.remotePath || rec.audioPurged || isRecordingExpired(rec, dateStr, now)) continue;
+          if (seenBlobs.has(rec.blobId)) continue;
+          seenBlobs.add(rec.blobId);
+          prefetchCandidates.push({ kind: 'rec', field: 'recordings', childId: child.id, taskId: task.id, dateStr, meta: rec, ts: getRecordingTimestamp(rec, dateStr) });
+        }
+        for (const { dateStr, photo } of getAllTaskPhotoEntries(task)) {
+          if (!photo || !photo.blobId || !photo.remotePath || photo.photoPurged || isPhotoExpired(photo, dateStr, now)) continue;
+          if (seenBlobs.has(photo.blobId)) continue;
+          seenBlobs.add(photo.blobId);
+          prefetchCandidates.push({ kind: 'photo', field: 'photos', childId: child.id, taskId: task.id, dateStr, meta: photo, ts: getRecordingTimestamp(photo, dateStr) });
+        }
+      }
+    }
+    prefetchCandidates.sort((a, b) => b.ts - a.ts);
+
+    await cloudRunWithConcurrency(prefetchCandidates, 2, async entry => {
+      const cached = await storage.getMediaBlob(entry.meta.blobId).catch(() => null);
+      if (cached?.blob instanceof Blob || cached?.dataUrl) return;
+      const res = entry.kind === 'photo'
+        ? await ensurePhotoBlobCached({ config, photo: entry.meta, storage })
+        : await ensureRecordingBlobCached({ config, rec: entry.meta, storage });
+      if (res.ok) {
+        prefetchedCount += 1;
+        onClipUpdate?.(entry.meta.blobId, 'cached', res.media);
+      } else if (res.notFound) {
+        const live = cloudFindLiveMedia(getLocalState(), entry.field, entry.childId, entry.taskId, entry.dateStr, entry.meta.blobId);
+        if (live) {
+          const markRes = entry.kind === 'photo'
+            ? markPhotoPurged(live.task, entry.dateStr, entry.meta.blobId, 'cloud_deleted', now)
+            : markRecordingAudioPurged(live.task, entry.dateStr, entry.meta.blobId, 'cloud_deleted', now);
+          if (markRes.changed) {
+            live.child.updatedAt = Math.max(Number(live.child.updatedAt) || 0, now);
+            purgedRemoteCount += 1;
+          }
+        }
+        onClipUpdate?.(entry.meta.blobId, 'cloud_deleted');
+      }
+    });
+
+    if (purgedRemoteCount > 0) {
+      await applyAudioStateMutation?.({ needsCloudSync: true });
+    }
+  }
+
+  return { expiredCount, uploadedCount, prefetchedCount, purgedRemoteCount };
 }
 
 export async function performCloudSync({ config, getLocalState, applyMergedState, storage }) {
@@ -239,7 +440,9 @@ export async function performCloudSync({ config, getLocalState, applyMergedState
       mergedState = mergeFamilyStates(localState, normalizedRemote);
     }
 
-    const uploadedAudioCount = await syncPendingAudioUploads(config, mergedState, storage);
+    pruneExpiredRecordings(mergedState);
+    pruneExpiredPhotos(mergedState);
+    const uploadedAudioCount = 0;
     const localBeforeJson = JSON.stringify(extractSyncPayload(localState));
     const mergedPayload = extractSyncPayload(mergedState);
     const remoteJson = remoteRawState ? JSON.stringify(remoteRawState) : '';

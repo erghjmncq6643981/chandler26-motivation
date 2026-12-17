@@ -1,11 +1,11 @@
-import { $, esc, nowStamp, pad, subjTagClass, todayStr, toast, uid } from "./shared.js";
+import { $, esc, nowStamp, pad, photoIconSvg, subjTagClass, todayStr, toast, uid } from "./shared.js";
 import { SAMPLE_CN, SAMPLE_EN, SAMPLE_MATH, guessSubjectByText, parseHomeworkText } from "./homework-parser.js";
-import { addTaskRecording, canChildCompleteOnDate, clearTaskRecording, completeTask, firstTaskDate, formatRecordDuration, formatTaskScheduleLabel, getAllTaskRecordings, getTaskAwardedPoints, getTaskDuration, getTaskRecordings, getTaskStatus, getTodayEarnedPoints, HOMEWORK_FREQUENCIES, isReadingTask, isReadingText, recordPointMutation, recordTaskDuration, removeTaskRecording, tasksForDate, uncompleteTask, updateTaskPoints, updateTaskSchedule, WEEKDAY_LABELS } from "./ledger.js";
+import { addTaskPhoto, addTaskRecording, canChildCompleteOnDate, clearTaskPhotos, clearTaskRecording, completeTask, firstTaskDate, formatRecordDuration, formatTaskScheduleLabel, getAllTaskPhotos, getAllTaskRecordings, getPhotoUnavailableReason, getRecordingUnavailableReason, getTaskAwardedPoints, getTaskDuration, getTaskPhotos, getTaskRecordings, getTaskStatus, getTodayEarnedPoints, HOMEWORK_FREQUENCIES, isPhotoExpired, isReadingTask, isReadingText, isRecordingExpired, isWritingTask, isWritingText, markPhotoPurged, markRecordingAudioPurged, PHOTO_MAX_PER_TASK_DAY, pruneExpiredRecordings, recordPointMutation, recordTaskDuration, removeTaskPhoto, removeTaskRecording, tasksForDate, uncompleteTask, updateTaskPoints, updateTaskSchedule, WEEKDAY_LABELS } from "./ledger.js";
 import { applyDailyPetDecay, awardPetFocusBonus, canAffordPetAction, claimDailyWish, pagePets, performFreePoke, performPetAction, PET_SPECIES, PET_WARDROBE, playPetSound, previewShibaFit, renderFocusPetCompanion, renderPetSVG, setShibaRoomItem, spawnScrubBubble, startPetAdoption, tapHatchEgg, toggleShibaWear, triggerPetAnimation } from "./pets.js";
 import { CURRENT_SCHEMA_VERSION, isParentPin, makeDefaultState, makeInitialChild, makeParentAccount, readBackupState, readBackupStateWithMeta, readChildPreferences, SCHOOL_GRADES, schoolGradeValue } from "./model.js";
 import { pagePoints } from "./points-view.js";
 import { openStorage, requestPersistentStorage, registerOfflineWorker } from "./storage.js";
-import { clearCloudSyncConfig, decodeSyncBundle, deleteRecordingFromCloud, downloadRecordingFromCloud, encodeSyncBundle, isCloudSyncConfigured, loadCloudSyncConfig, performCloudSync, saveCloudSyncConfig, testCloudSyncConnection } from "./cloud-sync.js";
+import { clearCloudSyncConfig, decodeSyncBundle, deleteRecordingFromCloud, encodeSyncBundle, ensurePhotoBlobCached, ensureRecordingBlobCached, isCloudSyncConfigured, loadCloudSyncConfig, performCloudSync, saveCloudSyncConfig, syncAudioAssetsInBackground, testCloudSyncConnection } from "./cloud-sync.js";
 
 
 function renderAvatarInner(child){
@@ -34,6 +34,48 @@ function compressAvatarFile(file){
         const sy = Math.floor((img.height - minSide) / 2);
         ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
         resolve(canvas.toDataURL('image/jpeg', 0.82));
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function compressHomeworkPhoto(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('读取图片失败'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('图片格式不支持'));
+      img.onload = () => {
+        const maxSide = 1280;
+        const scale = Math.min(1, maxSide / Math.max(img.width || 1, img.height || 1));
+        const width = Math.max(1, Math.round(img.width * scale));
+        const height = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+        const finishFromDataUrl = () => {
+          const dataUrl = canvas.toDataURL('image/jpeg', 0.78);
+          const bin = atob(dataUrl.split(',')[1] || '');
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          const blob = new Blob([bytes], { type: 'image/jpeg' });
+          resolve({ blob, width, height, mimeType: 'image/jpeg', sizeBytes: blob.size });
+        };
+        if (typeof canvas.toBlob === 'function') {
+          canvas.toBlob(blob => {
+            if (blob) resolve({ blob, width, height, mimeType: 'image/jpeg', sizeBytes: blob.size });
+            else finishFromDataUrl();
+          }, 'image/jpeg', 0.78);
+        } else {
+          finishFromDataUrl();
+        }
       };
       img.src = reader.result;
     };
@@ -73,6 +115,12 @@ let syncDebounceTimer = null;
 let syncInFlight = false;
 let activeSyncPromise = null;
 let applyingCloudMerge = false;
+let audioSyncInFlight = false;
+let audioSyncRerunQueued = false;
+let activeRecordModal = null;
+let recordModalTokenSeq = 0;
+let activePhotoModal = null;
+let photoModalTokenSeq = 0;
 
 function loadCloudSyncLogs() {
   try {
@@ -263,6 +311,7 @@ async function runCloudSync(manual = false) {
       if (manual) {
         toast(res?.uploadedAudioCount ? `云同步完成，已上传 ${res.uploadedAudioCount} 条录音` : '云同步完成');
       }
+      void triggerBackgroundAudioSync();
       return true;
     } catch (error) {
       cloudSyncStatus = typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'error';
@@ -282,6 +331,55 @@ async function runCloudSync(manual = false) {
   })();
   activeSyncPromise = job;
   return job;
+}
+
+async function triggerBackgroundAudioSync(options = {}) {
+  if (!S || !storage) return { expiredCount: 0, uploadedCount: 0, prefetchedCount: 0, purgedRemoteCount: 0 };
+  if (audioSyncInFlight) {
+    audioSyncRerunQueued = true;
+    return null;
+  }
+  audioSyncInFlight = true;
+  try {
+    const res = await syncAudioAssetsInBackground({
+      config: cloudSyncCfg,
+      getLocalState: () => S,
+      applyAudioStateMutation: async ({ needsCloudSync } = {}) => {
+        await saveState();
+        render();
+        if (needsCloudSync && isCloudSyncConfigured(cloudSyncCfg)) {
+          scheduleCloudSync();
+        }
+      },
+      storage,
+      onClipUpdate: (blobId, status, media) => {
+        refreshOpenRecordModalSlot(blobId, status, media);
+        refreshOpenPhotoModalSlot(blobId, status, media);
+      },
+      ...options
+    });
+    if (res && (res.uploadedCount > 0 || res.prefetchedCount > 0 || res.expiredCount > 0 || res.purgedRemoteCount > 0)) {
+      const parts = [];
+      if (res.uploadedCount > 0) parts.push(`上传 ${res.uploadedCount}`);
+      if (res.prefetchedCount > 0) parts.push(`缓存 ${res.prefetchedCount}`);
+      if (res.expiredCount > 0) parts.push(`清理过期 ${res.expiredCount}`);
+      if (res.purgedRemoteCount > 0) parts.push(`云端已删 ${res.purgedRemoteCount}`);
+      appendCloudSyncLog({
+        ok: true,
+        version: cloudSyncCfg?.serverVersion || 0,
+        detail: `音频后台同步 · ${parts.join(' / ')}`
+      });
+    }
+    return res;
+  } catch {
+    return null;
+  } finally {
+    audioSyncInFlight = false;
+    if (audioSyncRerunQueued) {
+      audioSyncRerunQueued = false;
+      setTimeout(() => { void triggerBackgroundAudioSync(); }, 250);
+    }
+  }
 }
 
 async function saveParentUpdate(changes, message) {
@@ -421,21 +519,37 @@ function taskListHTML(child, list, dateStr, options = {}){
         ? `<button class="btn btn-pri btn-sm" data-a="complete" data-v="${t.id}">完成</button>`
         : `<span class="tag gray">${dateStr > today ? '未到日期' : '未开启补卡'}</span>`;
     } else if(isDone) {
-      right = `<span class="tag g">已完成 +${points}分</span>`;
+      right = `<span class="tag g">+${points}</span>`;
     }
     if(options.focusList && !isDone){
       right += `<button class="btn ${focusTaskId === t.id ? 'btn-pri' : 'btn-gho'} btn-sm" data-a="pickfocustask" data-v="${t.id}">${focusTaskId === t.id ? '🍅 专注中' : '🍅 专注'}</button>`;
     }
-    if(isParent && !options.focusList) right += `<button class="btn btn-gho btn-sm" data-a="edittask" data-v="${t.id}">编辑</button><button class="btn btn-gray btn-sm" data-a="deltask" data-v="${t.id}" aria-label="删除作业" title="删除">✕</button>`;
+    if(isParent && !options.focusList && !isDone){
+      right += `<button class="btn btn-gho btn-sm" data-a="edittask" data-v="${t.id}" aria-label="编辑作业" title="编辑">✎</button><button class="btn btn-gray btn-sm" data-a="deltask" data-v="${t.id}" aria-label="删除作业" title="删除">✕</button>`;
+    }
 
     const openDetail = !!expandedDetails[t.id];
     const hasDetail = !!(t.detail && t.detail.trim());
     const recs = getTaskRecordings(t, dateStr);
     const totalRecSec = recs.reduce((sum, item) => sum + (Number(item.durationSec) || 0), 0);
-    const recLabel = recs.length > 1
-      ? `🎧 听录音 (${recs.length}段 · ${formatRecordDuration(totalRecSec)})`
-      : (recs.length === 1 ? `🎧 听录音 ${formatRecordDuration(recs[0].durationSec)}` : '🎙️ 录音');
+    const allPurged = recs.length > 0 && recs.every(item => item.audioPurged || isRecordingExpired(item, dateStr));
+    const recLabel = allPurged
+      ? (recs.length > 1
+        ? `🎧 已录音·已清理 (${recs.length}段 · ${formatRecordDuration(totalRecSec)})`
+        : `🎧 已录音·已清理 ${formatRecordDuration(recs[0].durationSec)}`)
+      : (recs.length > 1
+        ? `🎧 听录音 (${recs.length}段 · ${formatRecordDuration(totalRecSec)})`
+        : (recs.length === 1 ? `🎧 听录音 ${formatRecordDuration(recs[0].durationSec)}` : '🎙️ 录音'));
     const showRec = recs.length > 0 || isReadingTask(t);
+    const photos = getTaskPhotos(t, dateStr);
+    const allPhotosPurged = photos.length > 0 && photos.every(item => item.photoPurged || isPhotoExpired(item, dateStr));
+    const showPhoto = photos.length > 0 || isWritingTask(t);
+    const photoLabel = allPhotosPurged
+      ? `${photoIconSvg(13)}<span>已清理</span>`
+      : (photos.length ? `${photoIconSvg(13)}<span>${photos.length}</span>` : photoIconSvg(14));
+    const photoAria = allPhotosPurged
+      ? `查看作业照片状态（${photos.length}张已清理）`
+      : (photos.length ? `查看作业照片（${photos.length}张）` : '作业拍照');
     const canUncomplete = isDone && (isParent || mayComplete);
     return `<div class="task-item">
       <div class="task-row">
@@ -453,7 +567,8 @@ function taskListHTML(child, list, dateStr, options = {}){
             ${t.repeat && (t.endDate !== t.date || t.frequency !== 'daily')
               ? `<button class="tag b task-frequency" data-a="taskscheduleinfo" data-v="${t.id}" aria-label="查看作业排期">${esc(formatTaskScheduleLabel(t))}</button>` : ''}
             ${t.read?`<button class="read-btn" data-a="readtask" data-v="${t.id}">📖 读题</button>`:''}
-            ${showRec?`<button class="rec-btn ${recs.length?'has-rec':''}" data-a="openrecordmodal" data-v="${esc(t.id)}" data-date="${esc(dateStr)}">${recLabel}</button>`:''}
+            ${showRec?`<button class="rec-btn ${allPurged?'rec-purged':(recs.length?'has-rec':'')}" data-a="openrecordmodal" data-v="${esc(t.id)}" data-date="${esc(dateStr)}">${recLabel}</button>`:''}
+            ${showPhoto?`<button class="photo-btn ${allPhotosPurged?'rec-purged':(photos.length?'has-photo':'')}" data-a="openphotomodal" data-v="${esc(t.id)}" data-date="${esc(dateStr)}" aria-label="${esc(photoAria)}" title="${esc(photoAria)}">${photoLabel}</button>`:''}
             ${hasDetail?`<button class="detail-btn" data-a="toggledetail" data-v="${t.id}">${openDetail?'收起详情 ⌃':'展开详情 ⌄'}</button>`:''}
           </div>
         </div>
@@ -869,10 +984,16 @@ function render(){
 /* ===== 弹窗：选择/编辑宝贝（支持上传头像） ===== */
 let activeRecState = null;
 let activeAudioUrls = [];
+let activePhotoUrls = [];
 
 function revokeActiveAudioUrl() {
   for (const url of activeAudioUrls) URL.revokeObjectURL(url);
   activeAudioUrls = [];
+}
+
+function revokeActivePhotoUrls() {
+  for (const url of activePhotoUrls) URL.revokeObjectURL(url);
+  activePhotoUrls = [];
 }
 
 function cancelActiveRecording() {
@@ -896,49 +1017,130 @@ function pickSupportedAudioMime() {
   return candidates.find(m => MediaRecorder.isTypeSupported(m)) || '';
 }
 
+function resolveMediaToAudioSrc(media) {
+  if (media?.blob instanceof Blob) {
+    const objUrl = URL.createObjectURL(media.blob);
+    activeAudioUrls.push(objUrl);
+    return objUrl;
+  }
+  if (media?.dataUrl) return media.dataUrl;
+  return '';
+}
+
+function buildRecordingClipSlotHtml(taskId, dateStr, rec, slotState) {
+  if (slotState.status === 'ready' && slotState.audioSrc) {
+    return `<audio controls playsinline preload="metadata" src="${esc(slotState.audioSrc)}"></audio>`;
+  }
+  if (slotState.status === 'loading') {
+    return `<div class="rec-loading-box">⏳ 正在从云端同步录音…</div>`;
+  }
+  const reason = getRecordingUnavailableReason(rec, dateStr, {
+    cloudConfigured: isCloudSyncConfigured(cloudSyncCfg),
+    downloadError: slotState.error || ''
+  });
+  return `<div class="rec-unavailable-box">
+    <div>${esc(reason.message)}</div>
+    ${reason.canRetry ? `<button class="btn btn-gho btn-sm" data-a="retryrecordingclip" data-v="${esc(taskId)}" data-date="${esc(dateStr)}" data-blob="${esc(rec.blobId)}">🔄 重新检查</button>` : ''}
+  </div>`;
+}
+
+function findOpenClipSlotEl(blobId) {
+  return Array.from(document.querySelectorAll('[data-clip-slot]')).find(el => el.dataset.clipSlot === blobId) || null;
+}
+
+function findLiveRecordingClip(childId, taskId, dateStr, blobId) {
+  const child = S?.children?.find(c => c.id === childId);
+  const task = child?.tasks?.find(t => t.id === taskId);
+  const rec = task ? getTaskRecordings(task, dateStr).find(r => r.blobId === blobId) : null;
+  return { child, task, rec };
+}
+
+function refreshOpenRecordModalSlot(blobId, status, media) {
+  if (!activeRecordModal || !S) return;
+  const { childId, taskId, dateStr } = activeRecordModal;
+  const slotEl = findOpenClipSlotEl(blobId);
+  if (!slotEl) return;
+  const { rec } = findLiveRecordingClip(childId, taskId, dateStr, blobId);
+  if (!rec) return;
+  if (status === 'cached' && media) {
+    const audioSrc = resolveMediaToAudioSrc(media);
+    if (audioSrc) {
+      slotEl.innerHTML = buildRecordingClipSlotHtml(taskId, dateStr, rec, { status: 'ready', audioSrc });
+    }
+  } else if (status === 'cloud_deleted') {
+    slotEl.innerHTML = buildRecordingClipSlotHtml(taskId, dateStr, rec, { status: 'unavailable' });
+  }
+}
+
+async function hydrateRecordModalClip(childId, taskId, dateStr, rec, token) {
+  const res = await ensureRecordingBlobCached({ config: cloudSyncCfg, rec, storage });
+  if (res.notFound) {
+    const live = findLiveRecordingClip(childId, taskId, dateStr, rec.blobId);
+    if (live.task) {
+      const markRes = markRecordingAudioPurged(live.task, dateStr, rec.blobId, 'cloud_deleted');
+      if (markRes.changed && live.child) {
+        live.child.updatedAt = Math.max(Number(live.child.updatedAt) || 0, Date.now());
+        await saveState();
+        render();
+        if (isCloudSyncConfigured(cloudSyncCfg)) scheduleCloudSync();
+      }
+    }
+  }
+  if (!activeRecordModal || activeRecordModal.token !== token) return;
+  const slotEl = findOpenClipSlotEl(rec.blobId);
+  if (!slotEl) return;
+  const live = findLiveRecordingClip(childId, taskId, dateStr, rec.blobId);
+  const currentRec = live.rec || rec;
+  if (res.ok && res.media) {
+    const audioSrc = resolveMediaToAudioSrc(res.media);
+    if (audioSrc) {
+      slotEl.innerHTML = buildRecordingClipSlotHtml(taskId, dateStr, currentRec, { status: 'ready', audioSrc });
+      return;
+    }
+  }
+  slotEl.innerHTML = buildRecordingClipSlotHtml(taskId, dateStr, currentRec, {
+    status: 'unavailable',
+    error: res.notFound ? '' : (res.error || '下载失败')
+  });
+}
+
 async function openRecordModal(child, task, dateStr) {
   cancelActiveRecording();
   revokeActiveAudioUrl();
+  const token = ++recordModalTokenSeq;
+  activeRecordModal = { childId: child.id, taskId: task.id, dateStr, token };
   const recs = getTaskRecordings(task, dateStr);
-  const clipViews = [];
-  let notifiedCloudPull = false;
-  for (const rec of recs) {
-    let audioSrc = '';
-    if (rec?.blobId && storage?.getMediaBlob) {
-      let media = await storage.getMediaBlob(rec.blobId).catch(() => null);
-      if (!media && rec.remotePath && isCloudSyncConfigured(cloudSyncCfg)) {
-        try {
-          if (!notifiedCloudPull) { toast('正在从云端加载录音…'); notifiedCloudPull = true; }
-          const cloudBlob = await downloadRecordingFromCloud(cloudSyncCfg, rec.remotePath);
-          media = await storage.saveMediaBlob({
-            id: rec.blobId,
-            blob: cloudBlob,
-            mimeType: rec.mimeType || cloudBlob.type || 'audio/mp4',
-            durationSec: rec.durationSec || 0,
-            createdAt: rec.recordedAt || ''
-          });
-        } catch {}
+
+  const clipViews = await Promise.all(recs.map(async rec => {
+    if (rec.audioPurged || isRecordingExpired(rec, dateStr)) {
+      if (rec?.blobId && storage?.deleteMediaBlob) {
+        storage.deleteMediaBlob(rec.blobId).catch(() => {});
       }
-      if (media?.blob instanceof Blob) {
-        const objUrl = URL.createObjectURL(media.blob);
-        activeAudioUrls.push(objUrl);
-        audioSrc = objUrl;
-      } else if (media?.dataUrl) {
-        audioSrc = media.dataUrl;
+      return { rec, slot: { status: 'unavailable' } };
+    }
+    if (rec?.blobId && storage?.getMediaBlob) {
+      const media = await storage.getMediaBlob(rec.blobId).catch(() => null);
+      if (media) {
+        const audioSrc = resolveMediaToAudioSrc(media);
+        if (audioSrc) return { rec, slot: { status: 'ready', audioSrc } };
       }
     }
-    clipViews.push({ rec, audioSrc });
-  }
+    if (rec?.remotePath && isCloudSyncConfigured(cloudSyncCfg)) {
+      return { rec, slot: { status: 'loading' } };
+    }
+    return { rec, slot: { status: 'unavailable' } };
+  }));
+
   const canCheckIn = S.role === 'child' && dateStr === S.date && getTaskStatus(task, dateStr) !== 'done' && canChildCompleteOnDate(child, dateStr);
   const clipsHtml = clipViews.length
-    ? `<div class="rec-clip-list">${clipViews.map(({ rec, audioSrc }, i) => `<div class="rec-audio-box">
+    ? `<div class="rec-clip-list">${clipViews.map(({ rec, slot }, i) => `<div class="rec-audio-box">
         <div class="rec-clip-head">
           <span><b style="color:var(--txt)">第 ${i + 1} 段</b> · ${esc(rec.recordedAt || '')} · ${formatRecordDuration(rec.durationSec)}</span>
           <button class="btn btn-gray btn-sm" data-a="deleterecording" data-v="${esc(task.id)}" data-date="${esc(dateStr)}" data-blob="${esc(rec.blobId)}">🗑 删除</button>
         </div>
-        ${audioSrc
-          ? `<audio controls playsinline preload="metadata" src="${esc(audioSrc)}"></audio>`
-          : `<div class="warn-box">本机暂无此段录音文件（可等待同步或重新录制）</div>`}
+        <div class="rec-clip-body" data-clip-slot="${esc(rec.blobId)}">
+          ${buildRecordingClipSlotHtml(task.id, dateStr, rec, slot)}
+        </div>
       </div>`).join('')}</div>`
     : '<div style="font-size:13px;color:var(--sub);margin:12px 0">支持同一任务录制多段朗读音频，家长可逐段回听确认。</div>';
   openModal(`🎙️ 朗读录音${clipViews.length ? `（${clipViews.length}段）` : ''}`, `
@@ -956,6 +1158,12 @@ async function openRecordModal(child, task, dateStr) {
       </div>
     </div>
   `);
+
+  for (const { rec, slot } of clipViews) {
+    if (slot.status === 'loading') {
+      void hydrateRecordModalClip(child.id, task.id, dateStr, rec, token);
+    }
+  }
 }
 
 function completeHomeworkTask(child, taskId) {
@@ -988,12 +1196,187 @@ function completeHomeworkTask(child, taskId) {
   }
 }
 
+function resolveMediaToPhotoUrl(media) {
+  if (media?.blob instanceof Blob) {
+    const objUrl = URL.createObjectURL(media.blob);
+    activePhotoUrls.push(objUrl);
+    return objUrl;
+  }
+  if (media?.dataUrl) return media.dataUrl;
+  return '';
+}
+
+function buildPhotoSlotHtml(taskId, dateStr, photo, slotState) {
+  if (slotState.status === 'ready' && slotState.photoSrc) {
+    return `<button type="button" class="photo-thumb-btn" data-a="zoomhomeworkphoto" data-src="${esc(slotState.photoSrc)}" aria-label="点击查看大图">
+      <img class="photo-thumb" src="${esc(slotState.photoSrc)}" alt="作业照片" loading="lazy">
+    </button>`;
+  }
+  if (slotState.status === 'loading') {
+    return `<div class="rec-loading-box">⏳ 正在从云端同步照片…</div>`;
+  }
+  const reason = getPhotoUnavailableReason(photo, dateStr, {
+    cloudConfigured: isCloudSyncConfigured(cloudSyncCfg),
+    downloadError: slotState.error || ''
+  });
+  return `<div class="rec-unavailable-box">
+    <div>${esc(reason.message)}</div>
+    ${reason.canRetry ? `<button class="btn btn-gho btn-sm" data-a="retryphotoclip" data-v="${esc(taskId)}" data-date="${esc(dateStr)}" data-blob="${esc(photo.blobId)}">🔄 重新检查</button>` : ''}
+  </div>`;
+}
+
+function findOpenPhotoSlotEl(blobId) {
+  return Array.from(document.querySelectorAll('[data-photo-slot]')).find(el => el.dataset.photoSlot === blobId) || null;
+}
+
+function findLiveTaskPhoto(childId, taskId, dateStr, blobId) {
+  const child = S?.children?.find(c => c.id === childId);
+  const task = child?.tasks?.find(t => t.id === taskId);
+  const photo = task ? getTaskPhotos(task, dateStr).find(p => p.blobId === blobId) : null;
+  return { child, task, photo };
+}
+
+function refreshOpenPhotoModalSlot(blobId, status, media) {
+  if (!activePhotoModal || !S) return;
+  const { childId, taskId, dateStr } = activePhotoModal;
+  const slotEl = findOpenPhotoSlotEl(blobId);
+  if (!slotEl) return;
+  const { photo } = findLiveTaskPhoto(childId, taskId, dateStr, blobId);
+  if (!photo) return;
+  if (status === 'cached' && media) {
+    const photoSrc = resolveMediaToPhotoUrl(media);
+    if (photoSrc) {
+      slotEl.innerHTML = buildPhotoSlotHtml(taskId, dateStr, photo, { status: 'ready', photoSrc });
+    }
+  } else if (status === 'cloud_deleted') {
+    slotEl.innerHTML = buildPhotoSlotHtml(taskId, dateStr, photo, { status: 'unavailable' });
+  }
+}
+
+async function hydratePhotoModalItem(childId, taskId, dateStr, photo, token) {
+  const res = await ensurePhotoBlobCached({ config: cloudSyncCfg, photo, storage });
+  if (res.notFound) {
+    const live = findLiveTaskPhoto(childId, taskId, dateStr, photo.blobId);
+    if (live.task) {
+      const markRes = markPhotoPurged(live.task, dateStr, photo.blobId, 'cloud_deleted');
+      if (markRes.changed && live.child) {
+        live.child.updatedAt = Math.max(Number(live.child.updatedAt) || 0, Date.now());
+        await saveState();
+        render();
+        if (isCloudSyncConfigured(cloudSyncCfg)) scheduleCloudSync();
+      }
+    }
+  }
+  if (!activePhotoModal || activePhotoModal.token !== token) return;
+  const slotEl = findOpenPhotoSlotEl(photo.blobId);
+  if (!slotEl) return;
+  const live = findLiveTaskPhoto(childId, taskId, dateStr, photo.blobId);
+  const currentPhoto = live.photo || photo;
+  if (res.ok && res.media) {
+    const photoSrc = resolveMediaToPhotoUrl(res.media);
+    if (photoSrc) {
+      slotEl.innerHTML = buildPhotoSlotHtml(taskId, dateStr, currentPhoto, { status: 'ready', photoSrc });
+      return;
+    }
+  }
+  slotEl.innerHTML = buildPhotoSlotHtml(taskId, dateStr, currentPhoto, {
+    status: 'unavailable',
+    error: res.notFound ? '' : (res.error || '下载失败')
+  });
+}
+
+async function openPhotoModal(child, task, dateStr) {
+  revokeActivePhotoUrls();
+  const token = ++photoModalTokenSeq;
+  activePhotoModal = { childId: child.id, taskId: task.id, dateStr, token };
+  const photos = getTaskPhotos(task, dateStr);
+
+  const photoViews = await Promise.all(photos.map(async photo => {
+    if (photo.photoPurged || isPhotoExpired(photo, dateStr)) {
+      if (photo?.blobId && storage?.deleteMediaBlob) {
+        storage.deleteMediaBlob(photo.blobId).catch(() => {});
+      }
+      return { photo, slot: { status: 'unavailable' } };
+    }
+    if (photo?.blobId && storage?.getMediaBlob) {
+      const media = await storage.getMediaBlob(photo.blobId).catch(() => null);
+      if (media) {
+        const photoSrc = resolveMediaToPhotoUrl(media);
+        if (photoSrc) return { photo, slot: { status: 'ready', photoSrc } };
+      }
+    }
+    if (photo?.remotePath && isCloudSyncConfigured(cloudSyncCfg)) {
+      return { photo, slot: { status: 'loading' } };
+    }
+    return { photo, slot: { status: 'unavailable' } };
+  }));
+
+  const canCheckIn = S.role === 'child' && dateStr === S.date && getTaskStatus(task, dateStr) !== 'done' && canChildCompleteOnDate(child, dateStr);
+  const gridHtml = photoViews.length
+    ? `<div class="photo-grid">${photoViews.map(({ photo, slot }, i) => `<div class="photo-card">
+        <div class="rec-clip-head">
+          <span><b style="color:var(--txt)">第 ${i + 1} 张</b> · ${esc(photo.capturedAt || '')}</span>
+          <button class="btn btn-gray btn-sm" data-a="deletephoto" data-v="${esc(task.id)}" data-date="${esc(dateStr)}" data-blob="${esc(photo.blobId)}">🗑 删除</button>
+        </div>
+        <div data-photo-slot="${esc(photo.blobId)}">
+          ${buildPhotoSlotHtml(task.id, dateStr, photo, slot)}
+        </div>
+      </div>`).join('')}</div>`
+    : '<div style="font-size:13px;color:var(--sub);margin:12px 0">书写作业完成后可拍照留存，家长在手机端可随时查看字迹与完成情况（最多 5 张）。</div>';
+
+  openModal(`<span style="display:inline-flex;align-items:center;gap:6px">${photoIconSvg(17)}<span>作业照片${photoViews.length ? `（${photoViews.length}张）` : ''}</span></span>`, `
+    <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">
+      <span class="tag ${subjTagClass(task.subject)}">${esc(task.subject)}</span>
+      <span style="font-size:12px;color:var(--sub)">${esc(dateStr)}</span>
+    </div>
+    <div style="font-size:15px;font-weight:800;overflow-wrap:anywhere">${esc(task.title)}</div>
+    ${gridHtml}
+    <input type="file" id="photoCameraInput" accept="image/*" capture="environment" style="display:none">
+    <input type="file" id="photoAlbumInput" accept="image/*" multiple style="display:none">
+    <div id="photoStatusBox">
+      <div class="btn-row" style="margin-top:12px;flex-wrap:wrap">
+        <button class="btn btn-pri" data-a="pickphotocamera" data-v="${esc(task.id)}" data-date="${esc(dateStr)}" style="display:inline-flex;align-items:center;justify-content:center;gap:6px">${photoIconSvg(15)}<span>拍照</span></button>
+        <button class="btn btn-gho" data-a="pickphotoalbum" data-v="${esc(task.id)}" data-date="${esc(dateStr)}">🖼 选照片</button>
+        ${photoViews.length > 1 ? `<button class="btn btn-gray" data-a="deletephoto" data-v="${esc(task.id)}" data-date="${esc(dateStr)}">🗑 清空</button>` : ''}
+        ${photoViews.length && canCheckIn ? `<button class="btn btn-green" data-a="completefromphoto" data-v="${esc(task.id)}">✅ 打卡完成</button>` : ''}
+      </div>
+    </div>
+  `);
+
+  for (const { photo, slot } of photoViews) {
+    if (slot.status === 'loading') {
+      void hydratePhotoModalItem(child.id, task.id, dateStr, photo, token);
+    }
+  }
+}
+
+function openPhotoLightbox(src) {
+  closePhotoLightbox();
+  const box = document.createElement('div');
+  box.id = 'photoLightbox';
+  box.className = 'photo-lightbox';
+  box.dataset.a = 'closephotolightbox';
+  box.innerHTML = `<button type="button" class="photo-lightbox-close" data-a="closephotolightbox" aria-label="关闭大图">×</button><img src="${esc(src)}" alt="作业大图">`;
+  document.body.appendChild(box);
+}
+
+function closePhotoLightbox() {
+  const box = document.getElementById('photoLightbox');
+  if (box) box.remove();
+}
+
 function openModal(title, bodyHTML, wide=false){
   $('#modalRoot').innerHTML = `<div class="mask"><div class="modal ${wide?'wide':''}"><div class="modal-h"><h3>${title}</h3><button class="modal-x" data-a="closemodal">×</button></div>${bodyHTML}</div></div>`;
 }
 function closeModal(){
+  closePhotoLightbox();
+  activeRecordModal = null;
+  recordModalTokenSeq += 1;
+  activePhotoModal = null;
+  photoModalTokenSeq += 1;
   cancelActiveRecording();
   revokeActiveAudioUrl();
+  revokeActivePhotoUrls();
   $('#modalRoot').innerHTML = '';
 }
 
@@ -1089,6 +1472,10 @@ function openTaskEditor(child, task) {
     <div style="display:flex;align-items:center;justify-content:space-between;margin:10px 0 4px">
       <span style="font-size:13px;font-weight:600">开启朗读录音（🎙️）</span>
       <button type="button" class="chip ${isReadingTask(task)?'on':''}" id="editTaskRecBtn" data-a="toggleedittaskrec" aria-pressed="${isReadingTask(task)}">${isReadingTask(task)?'已开启':'关闭'}</button>
+    </div>
+    <div style="display:flex;align-items:center;justify-content:space-between;margin:4px 0 8px">
+      <span style="font-size:13px;font-weight:600">开启作业拍照</span>
+      <button type="button" class="chip ${isWritingTask(task)?'on':''}" id="editTaskPhotoBtn" data-a="toggleedittaskphoto" aria-pressed="${isWritingTask(task)}">${isWritingTask(task)?'已开启':'关闭'}</button>
     </div>
     ${scheduleFields(task.date, task.endDate ?? (task.repeat ? '' : task.date), task.frequency || 'daily', task.weekdays)}
     <div class="btn-row">
@@ -1254,6 +1641,7 @@ let _addItems = [];
 let _addSubj = '语文';
 let _addRead = false;
 let _addRecord = false;
+let _addPhoto = false;
 
 function renderAIResult(){
   const box = $('#aiPreviewBox'); if(!box) return;
@@ -1341,6 +1729,10 @@ function renderArrangeBody(){
         <span style="font-size:13px;font-weight:600">开启朗读录音（🎙️）</span>
         <button class="chip ${_addRecord?'on':''}" id="addRecBtn" data-a="addtogrec">${_addRecord?'已开启':'自动识别'}</button>
       </div>
+      <div style="display:flex;align-items:center;justify-content:space-between;margin:4px 0 8px">
+        <span style="font-size:13px;font-weight:600">开启作业拍照</span>
+        <button class="chip ${_addPhoto?'on':''}" id="addPhotoBtn" data-a="addtogphoto">${_addPhoto?'已开启':'自动识别'}</button>
+      </div>
       <div id="addItemsBox"></div>
       <button class="btn btn-gho btn-block" data-a="addmoreitem">＋ 再加一条</button>
       <div class="btn-row">
@@ -1361,6 +1753,7 @@ function openArrangeModal(){
   _addSubj = S.subjectFilter !== '全部' ? S.subjectFilter : (child.subjects[0] || '语文');
   _addRead = false;
   _addRecord = false;
+  _addPhoto = false;
   _addItems = [{ title:'', detail:'', points:child.preferences.homeworkPoints }];
 
   const today = todayStr();
@@ -1613,10 +2006,21 @@ document.addEventListener('click', async e => {
     case 'deltask': {
       if(S.role !== 'parent') break;
       const victim = child.tasks.find(x => x.id === v);
-      if (victim?.recordings) {
+      if (!victim) break;
+      if (getTaskStatus(victim, S.date) === 'done') {
+        toast('已完成的作业需先取消完成才能删除');
+        break;
+      }
+      if (victim.recordings) {
         for (const rec of getAllTaskRecordings(victim)) {
           if (rec?.blobId && storage?.deleteMediaBlob) storage.deleteMediaBlob(rec.blobId).catch(() => {});
           if (rec?.remotePath && isCloudSyncConfigured(cloudSyncCfg)) deleteRecordingFromCloud(cloudSyncCfg, rec.remotePath).catch(() => {});
+        }
+      }
+      if (victim.photos) {
+        for (const photo of getAllTaskPhotos(victim)) {
+          if (photo?.blobId && storage?.deleteMediaBlob) storage.deleteMediaBlob(photo.blobId).catch(() => {});
+          if (photo?.remotePath && isCloudSyncConfigured(cloudSyncCfg)) deleteRecordingFromCloud(cloudSyncCfg, photo.remotePath).catch(() => {});
         }
       }
       child.tombstones ??= { tasks: {}, habits: {}, rewards: {} };
@@ -1627,7 +2031,12 @@ document.addEventListener('click', async e => {
     case 'edittask': {
       if (S.role !== 'parent') break;
       const task = child.tasks.find(item => item.id === v);
-      if (task) openTaskEditor(child, task);
+      if (!task) break;
+      if (getTaskStatus(task, S.date) === 'done') {
+        toast('已完成的作业需先取消完成才能编辑');
+        break;
+      }
+      openTaskEditor(child, task);
       break;
     }
     case 'taskscheduleinfo': {
@@ -1662,10 +2071,20 @@ document.addEventListener('click', async e => {
       el.textContent = pressed ? '已开启' : '关闭';
       break;
     }
+    case 'toggleedittaskphoto': {
+      const pressed = el.classList.toggle('on');
+      el.setAttribute('aria-pressed', String(pressed));
+      el.textContent = pressed ? '已开启' : '关闭';
+      break;
+    }
     case 'saveedittask': {
       if (S.role !== 'parent') break;
       const task = child.tasks.find(item => item.id === v);
       if (!task) break;
+      if (getTaskStatus(task, S.date) === 'done') {
+        toast('已完成的作业需先取消完成才能编辑');
+        break;
+      }
       const title = $('#editTaskTitle').value.trim();
       const detail = $('#editTaskDetail').value.trim();
       const subject = $('#editTaskSubjects .on')?.dataset.v;
@@ -1679,8 +2098,9 @@ document.addEventListener('click', async e => {
       const schedule = readTaskSchedule(task.repeat && !task.endDate);
       if (!schedule) break;
       const needRecording = $('#editTaskRecBtn') ? $('#editTaskRecBtn').classList.contains('on') : isReadingTask(task);
+      const needPhoto = $('#editTaskPhotoBtn') ? $('#editTaskPhotoBtn').classList.contains('on') : isWritingTask(task);
       if (S.subjectFilter === task.subject) S.subjectFilter = subject;
-      Object.assign(task, { title, detail, subject, needRecording, updatedAt: Date.now() });
+      Object.assign(task, { title, detail, subject, needRecording, needPhoto, updatedAt: Date.now() });
       updateTaskPoints(task, points);
       updateTaskSchedule(task, schedule);
       child.updatedAt = Date.now();
@@ -1786,6 +2206,30 @@ document.addEventListener('click', async e => {
       render();
       await openRecordModal(child, task, st.dateStr);
       toast(`已保存第 ${list.length} 段录音`);
+      void triggerBackgroundAudioSync({ skipPrefetch: true });
+      break;
+    }
+    case 'retryrecordingclip': {
+      const task = child.tasks.find(item => item.id === v);
+      const dateStr = el.dataset.date || S.date;
+      const blobId = el.dataset.blob || '';
+      if (!task || !blobId) break;
+      const rec = getTaskRecordings(task, dateStr).find(r => r.blobId === blobId);
+      if (!rec) break;
+      if (rec.remotePath && isCloudSyncConfigured(cloudSyncCfg)) {
+        const slotEl = findOpenClipSlotEl(blobId);
+        if (slotEl) slotEl.innerHTML = buildRecordingClipSlotHtml(task.id, dateStr, rec, { status: 'loading' });
+        void hydrateRecordModalClip(child.id, task.id, dateStr, rec, activeRecordModal?.token || recordModalTokenSeq);
+      } else {
+        if (isCloudSyncConfigured(cloudSyncCfg)) {
+          await runCloudSync(true);
+        }
+        const refreshedChild = activeChild();
+        const refreshedTask = refreshedChild?.tasks?.find(item => item.id === v);
+        if (refreshedTask && activeRecordModal && activeRecordModal.taskId === v && activeRecordModal.dateStr === dateStr) {
+          await openRecordModal(refreshedChild, refreshedTask, dateStr);
+        }
+      }
       break;
     }
     case 'deleterecording': {
@@ -1812,6 +2256,94 @@ document.addEventListener('click', async e => {
       break;
     }
     case 'completefromrec': {
+      if (S.role !== 'child') break;
+      closeModal();
+      completeHomeworkTask(child, v);
+      break;
+    }
+    case 'openphotomodal': {
+      const task = child.tasks.find(item => item.id === v);
+      if (!task) break;
+      await openPhotoModal(child, task, el.dataset.date || S.date);
+      break;
+    }
+    case 'pickphotocamera': {
+      const task = child.tasks.find(item => item.id === v);
+      const dateStr = el.dataset.date || S.date;
+      if (!task) break;
+      if (getTaskPhotos(task, dateStr).length >= PHOTO_MAX_PER_TASK_DAY) {
+        toast(`单个任务当天最多保留 ${PHOTO_MAX_PER_TASK_DAY} 张照片，可先删除旧照片`);
+        break;
+      }
+      const inp = $('#photoCameraInput');
+      if (inp) inp.click();
+      break;
+    }
+    case 'pickphotoalbum': {
+      const task = child.tasks.find(item => item.id === v);
+      const dateStr = el.dataset.date || S.date;
+      if (!task) break;
+      if (getTaskPhotos(task, dateStr).length >= PHOTO_MAX_PER_TASK_DAY) {
+        toast(`单个任务当天最多保留 ${PHOTO_MAX_PER_TASK_DAY} 张照片，可先删除旧照片`);
+        break;
+      }
+      const inp = $('#photoAlbumInput');
+      if (inp) inp.click();
+      break;
+    }
+    case 'deletephoto': {
+      const task = child.tasks.find(item => item.id === v);
+      const dateStr = el.dataset.date || S.date;
+      if (!task) break;
+      const blobId = el.dataset.blob || '';
+      if (blobId) {
+        const removed = removeTaskPhoto(task, dateStr, blobId);
+        if (removed?.blobId && storage?.deleteMediaBlob) storage.deleteMediaBlob(removed.blobId).catch(() => {});
+        if (removed?.remotePath && isCloudSyncConfigured(cloudSyncCfg)) deleteRecordingFromCloud(cloudSyncCfg, removed.remotePath).catch(() => {});
+      } else {
+        const allOld = getTaskPhotos(task, dateStr);
+        clearTaskPhotos(task, dateStr);
+        for (const oldPhoto of allOld) {
+          if (oldPhoto?.blobId && storage?.deleteMediaBlob) storage.deleteMediaBlob(oldPhoto.blobId).catch(() => {});
+          if (oldPhoto?.remotePath && isCloudSyncConfigured(cloudSyncCfg)) deleteRecordingFromCloud(cloudSyncCfg, oldPhoto.remotePath).catch(() => {});
+        }
+      }
+      await saveState();
+      render();
+      await openPhotoModal(child, task, dateStr);
+      toast(blobId ? '该张照片已删除' : '当天全部照片已清空');
+      break;
+    }
+    case 'retryphotoclip': {
+      const task = child.tasks.find(item => item.id === v);
+      const dateStr = el.dataset.date || S.date;
+      const blobId = el.dataset.blob || '';
+      if (!task || !blobId) break;
+      const photo = getTaskPhotos(task, dateStr).find(p => p.blobId === blobId);
+      if (!photo) break;
+      if (photo.remotePath && isCloudSyncConfigured(cloudSyncCfg)) {
+        const slotEl = findOpenPhotoSlotEl(blobId);
+        if (slotEl) slotEl.innerHTML = buildPhotoSlotHtml(task.id, dateStr, photo, { status: 'loading' });
+        void hydratePhotoModalItem(child.id, task.id, dateStr, photo, activePhotoModal?.token || photoModalTokenSeq);
+      } else {
+        if (isCloudSyncConfigured(cloudSyncCfg)) await runCloudSync(true);
+        const refreshedChild = activeChild();
+        const refreshedTask = refreshedChild?.tasks?.find(item => item.id === v);
+        if (refreshedTask && activePhotoModal && activePhotoModal.taskId === v && activePhotoModal.dateStr === dateStr) {
+          await openPhotoModal(refreshedChild, refreshedTask, dateStr);
+        }
+      }
+      break;
+    }
+    case 'zoomhomeworkphoto': {
+      if (el.dataset.src) openPhotoLightbox(el.dataset.src);
+      break;
+    }
+    case 'closephotolightbox': {
+      closePhotoLightbox();
+      break;
+    }
+    case 'completefromphoto': {
       if (S.role !== 'child') break;
       closeModal();
       completeHomeworkTask(child, v);
@@ -1908,7 +2440,7 @@ document.addEventListener('click', async e => {
         const text = t.title.trim() + ' ' + (t.detail || '').trim();
         child.tasks.unshift({
           id:uid(), ...schedule, subject:t.subject, title:t.title.trim(), detail:(t.detail||'').trim(),
-          points:t.points, read:false, ...(isReadingText(text) ? { needRecording: true } : {}), completions:{}, recordings:{}, updatedAt: Date.now()
+          points:t.points, read:false, ...(isReadingText(text) ? { needRecording: true } : {}), ...(isWritingText(text) ? { needPhoto: true } : {}), completions:{}, recordings:{}, photos:{}, updatedAt: Date.now()
         });
       });
       selectHomeworkDate(firstTaskDate(schedule));
@@ -1917,6 +2449,7 @@ document.addEventListener('click', async e => {
     case 'addpicksubj': _addSubj = v; document.querySelectorAll('#addSubjChips button').forEach(b=>b.classList.toggle('on',b.dataset.v===v)); break;
     case 'addtogread': _addRead = !_addRead; el.classList.toggle('on',_addRead); el.textContent = _addRead ? '已开启' : '关闭'; break;
     case 'addtogrec': _addRecord = !_addRecord; el.classList.toggle('on',_addRecord); el.textContent = _addRecord ? '已开启' : '自动识别'; break;
+    case 'addtogphoto': _addPhoto = !_addPhoto; el.classList.toggle('on',_addPhoto); el.textContent = _addPhoto ? '已开启' : '自动识别'; break;
     case 'addmoreitem': _addItems.push({title:'',detail:'',points:child.preferences.homeworkPoints}); renderManualItems(); break;
     case 'addptminus': { const i=+el.dataset.i; _addItems[i].points=Math.max(1,_addItems[i].points-1); renderManualItems(); break; }
     case 'addptplus': { const i=+el.dataset.i; _addItems[i].points=Math.min(100,_addItems[i].points+1); renderManualItems(); break; }
@@ -1929,7 +2462,7 @@ document.addEventListener('click', async e => {
       valid.reverse().forEach(it => {
         child.tasks.unshift({
           id:uid(), ...schedule, subject:_addSubj, title:it.title.trim(), detail:(it.detail||'').trim(),
-          points:it.points, read:_addRead, ...(_addRecord ? { needRecording: true } : {}), completions:{}, recordings:{}, updatedAt: Date.now()
+          points:it.points, read:_addRead, ...(_addRecord ? { needRecording: true } : {}), ...(_addPhoto ? { needPhoto: true } : {}), completions:{}, recordings:{}, photos:{}, updatedAt: Date.now()
         });
       });
       selectHomeworkDate(firstTaskDate(schedule));
@@ -2818,6 +3351,59 @@ document.addEventListener('change', async e => {
     e.target.value = '';
     return;
   }
+  if(e.target.id === 'photoCameraInput' || e.target.id === 'photoAlbumInput'){
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if(!files.length || !S || !activePhotoModal) return;
+    const { childId, taskId, dateStr } = activePhotoModal;
+    const targetChild = S.children.find(c => c.id === childId);
+    const targetTask = targetChild?.tasks?.find(t => t.id === taskId);
+    if(!targetChild || !targetTask) return;
+    const existingCount = getTaskPhotos(targetTask, dateStr).length;
+    const slotsLeft = Math.max(0, PHOTO_MAX_PER_TASK_DAY - existingCount);
+    if(!slotsLeft){
+      toast(`单个任务当天最多保留 ${PHOTO_MAX_PER_TASK_DAY} 张照片`);
+      return;
+    }
+    const chosen = files.slice(0, slotsLeft);
+    let savedCount = 0;
+    for(const file of chosen){
+      try {
+        const compressed = await compressHomeworkPhoto(file);
+        const blobId = 'pho_' + uid();
+        const capturedAt = nowStamp();
+        await storage.saveMediaBlob({
+          id: blobId,
+          blob: compressed.blob,
+          mimeType: compressed.mimeType,
+          width: compressed.width,
+          height: compressed.height,
+          createdAt: capturedAt
+        });
+        addTaskPhoto(targetTask, dateStr, {
+          blobId,
+          mimeType: compressed.mimeType,
+          width: compressed.width,
+          height: compressed.height,
+          sizeBytes: compressed.sizeBytes,
+          capturedAt,
+          createdAt: Date.now()
+        });
+        savedCount += 1;
+      } catch {}
+    }
+    if(savedCount > 0){
+      await saveState();
+      render();
+      await openPhotoModal(targetChild, targetTask, dateStr);
+      const cappedMsg = files.length > slotsLeft ? `（已达 ${PHOTO_MAX_PER_TASK_DAY} 张上限）` : '';
+      toast(`已保存 ${savedCount} 张作业照片${cappedMsg}`);
+      void triggerBackgroundAudioSync({ skipPrefetch: true });
+    } else {
+      toast('照片处理失败，请重试');
+    }
+    return;
+  }
   if(e.target.id === 'importFileInput'){
     const file = e.target.files && e.target.files[0]; if(!file) return;
     const reader = new FileReader();
@@ -2969,6 +3555,11 @@ async function start() {
     if (!syncedOk && !rawRecord && S) {
       await saveState();
     }
+    if (!syncedOk && S) {
+      void triggerBackgroundAudioSync({ skipPrefetch: true });
+    }
+  } else if (S) {
+    void triggerBackgroundAudioSync({ skipPrefetch: true });
   }
 }
 

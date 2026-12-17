@@ -57,6 +57,64 @@ function syncMergeRedemptions(localList = [], remoteList = []) {
   return [...byId.values()];
 }
 
+function syncMergeMediaMap(mapA = {}, mapB = {}, tombstones = {}, purgedKey, reasonKey, purgedAtKey, fallbackTimeKey) {
+  const dates = new Set([...Object.keys(mapA || {}), ...Object.keys(mapB || {})]);
+  const toArr = val => (Array.isArray(val) ? val : (val && typeof val === 'object' && val.blobId ? [val] : []));
+  const out = {};
+  for (const ds of dates) {
+    const dateDeletedAt = Number(tombstones[ds]) || 0;
+    const ra = mapA?.[ds];
+    const rb = mapB?.[ds];
+    const listA = toArr(ra);
+    const listB = toArr(rb);
+    const idsA = new Set(listA.map(item => item?.blobId).filter(Boolean));
+    const idsB = new Set(listB.map(item => item?.blobId).filter(Boolean));
+    const byBlob = new Map();
+    for (const item of [...listA, ...listB]) {
+      if (!item || !item.blobId) continue;
+      const prev = byBlob.get(item.blobId);
+      if (!prev) {
+        byBlob.set(item.blobId, { ...item });
+        continue;
+      }
+      const nextTime = Number(item.createdAt) || 0;
+      const prevTime = Number(prev.createdAt) || 0;
+      const winner = nextTime >= prevTime ? item : prev;
+      const purged = Boolean(prev[purgedKey] || item[purgedKey]);
+      if (purged) {
+        const reason = (prev[reasonKey] === 'expired_30d' || item[reasonKey] === 'expired_30d')
+          ? 'expired_30d'
+          : (item[reasonKey] || prev[reasonKey] || 'cloud_deleted');
+        const purgedAt = Math.max(Number(prev[purgedAtKey]) || 0, Number(item[purgedAtKey]) || 0);
+        byBlob.set(item.blobId, { ...winner, [purgedKey]: true, [reasonKey]: reason, [purgedAtKey]: purgedAt, remotePath: '' });
+      } else {
+        const remotePath = item.remotePath || prev.remotePath || '';
+        byBlob.set(item.blobId, remotePath ? { ...winner, remotePath } : { ...winner });
+      }
+    }
+    const mergedList = [];
+    for (const item of byBlob.values()) {
+      const itemTime = item.createdAt ? Number(item.createdAt) : 0;
+      const clipDeletedAt = Number(tombstones[item.blobId]) || 0;
+      if (clipDeletedAt > 0 && (!itemTime || clipDeletedAt >= itemTime)) continue;
+      if (dateDeletedAt > 0 && itemTime > 0 && dateDeletedAt >= itemTime) continue;
+      if (dateDeletedAt > 0 && !itemTime && !(idsA.has(item.blobId) && idsB.has(item.blobId))) continue;
+      mergedList.push(item);
+    }
+    if (!mergedList.length) continue;
+    mergedList.sort((x, y) => {
+      const diff = (Number(x.createdAt) || 0) - (Number(y.createdAt) || 0);
+      return diff !== 0 ? diff : String(x[fallbackTimeKey] || '').localeCompare(String(y[fallbackTimeKey] || ''));
+    });
+    if (mergedList.length > 1 || Array.isArray(ra) || Array.isArray(rb)) {
+      out[ds] = mergedList;
+    } else {
+      out[ds] = mergedList[0];
+    }
+  }
+  return out;
+}
+
 function syncMergeTask(a, b) {
   const newer = (b.updatedAt || 0) > (a.updatedAt || 0) ? b : a;
   const older = newer === a ? b : a;
@@ -99,51 +157,9 @@ function syncMergeTask(a, b) {
   }
 
   const recordingTombstones = syncMergeTombstones(a.recordingTombstones, b.recordingTombstones);
-  const recDates = new Set([...Object.keys(a.recordings || {}), ...Object.keys(b.recordings || {})]);
-  const toRecArray = val => (Array.isArray(val) ? val : (val && typeof val === 'object' && val.blobId ? [val] : []));
-  const recordings = {};
-  for (const ds of recDates) {
-    const dateDeletedAt = Number(recordingTombstones[ds]) || 0;
-    const ra = a.recordings?.[ds];
-    const rb = b.recordings?.[ds];
-    const listA = toRecArray(ra);
-    const listB = toRecArray(rb);
-    const idsA = new Set(listA.map(item => item?.blobId).filter(Boolean));
-    const idsB = new Set(listB.map(item => item?.blobId).filter(Boolean));
-    const byBlob = new Map();
-    for (const item of [...listA, ...listB]) {
-      if (!item || !item.blobId) continue;
-      const prev = byBlob.get(item.blobId);
-      if (!prev) {
-        byBlob.set(item.blobId, { ...item });
-        continue;
-      }
-      const nextTime = Number(item.createdAt) || 0;
-      const prevTime = Number(prev.createdAt) || 0;
-      const winner = nextTime >= prevTime ? item : prev;
-      const remotePath = item.remotePath || prev.remotePath || '';
-      byBlob.set(item.blobId, remotePath ? { ...winner, remotePath } : { ...winner });
-    }
-    const mergedList = [];
-    for (const rec of byBlob.values()) {
-      const recTime = rec.createdAt ? Number(rec.createdAt) : 0;
-      const clipDeletedAt = Number(recordingTombstones[rec.blobId]) || 0;
-      if (clipDeletedAt > 0 && (!recTime || clipDeletedAt >= recTime)) continue;
-      if (dateDeletedAt > 0 && recTime > 0 && dateDeletedAt >= recTime) continue;
-      if (dateDeletedAt > 0 && !recTime && !(idsA.has(rec.blobId) && idsB.has(rec.blobId))) continue;
-      mergedList.push(rec);
-    }
-    if (!mergedList.length) continue;
-    mergedList.sort((x, y) => {
-      const diff = (Number(x.createdAt) || 0) - (Number(y.createdAt) || 0);
-      return diff !== 0 ? diff : String(x.recordedAt || '').localeCompare(String(y.recordedAt || ''));
-    });
-    if (mergedList.length > 1 || Array.isArray(ra) || Array.isArray(rb)) {
-      recordings[ds] = mergedList;
-    } else {
-      recordings[ds] = mergedList[0];
-    }
-  }
+  const recordings = syncMergeMediaMap(a.recordings, b.recordings, recordingTombstones, 'audioPurged', 'audioPurgedReason', 'audioPurgedAt', 'recordedAt');
+  const photoTombstones = syncMergeTombstones(a.photoTombstones, b.photoTombstones);
+  const photos = syncMergeMediaMap(a.photos, b.photos, photoTombstones, 'photoPurged', 'photoPurgedReason', 'photoPurgedAt', 'capturedAt');
 
   return {
     ...older,
@@ -155,6 +171,8 @@ function syncMergeTask(a, b) {
     durations,
     recordings,
     recordingTombstones,
+    photos,
+    photoTombstones,
     updatedAt: Math.max(a.updatedAt || 0, b.updatedAt || 0)
   };
 }

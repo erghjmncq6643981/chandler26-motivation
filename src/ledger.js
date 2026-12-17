@@ -131,6 +131,9 @@ export function isReadingTask(task) {
   return isReadingText((task?.title || '') + ' ' + (task?.detail || ''));
 }
 
+export const RECORDING_RETENTION_DAYS = 30;
+export const RECORDING_RETENTION_MS = RECORDING_RETENTION_DAYS * 86400000;
+
 function normalizeRecordingList(raw) {
   if (Array.isArray(raw)) return raw.filter(item => item && typeof item === 'object' && item.blobId);
   if (raw && typeof raw === 'object' && raw.blobId) return [raw];
@@ -141,12 +144,127 @@ export function getTaskRecordings(task, dateStr) {
   return normalizeRecordingList(task?.recordings?.[dateStr]);
 }
 
+export function getAllTaskRecordingEntries(task) {
+  const entries = [];
+  for (const [dateStr, val] of Object.entries(task?.recordings || {})) {
+    for (const rec of normalizeRecordingList(val)) {
+      entries.push({ dateStr, rec });
+    }
+  }
+  return entries;
+}
+
 export function getAllTaskRecordings(task) {
   const list = [];
   for (const val of Object.values(task?.recordings || {})) {
     list.push(...normalizeRecordingList(val));
   }
   return list;
+}
+
+export function getRecordingTimestamp(rec, dateStr = '') {
+  const created = Number(rec?.createdAt) || 0;
+  if (created > 0) return created;
+  if (typeof dateStr === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+    const parsed = new Date(dateStr + 'T23:59:59').getTime();
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return 0;
+}
+
+export function isRecordingExpired(rec, dateStr = '', now = Date.now()) {
+  if (rec?.audioPurged && rec?.audioPurgedReason === 'expired_30d') return true;
+  const ts = getRecordingTimestamp(rec, dateStr);
+  return ts > 0 && (now - ts) > RECORDING_RETENTION_MS;
+}
+
+export function markRecordingAudioPurged(task, dateStr, blobId, reason = 'expired_30d', now = Date.now()) {
+  const raw = task?.recordings?.[dateStr];
+  if (!raw || !blobId) return { changed: false, oldRemotePath: '', blobId: blobId || '' };
+  const isArr = Array.isArray(raw);
+  const list = normalizeRecordingList(raw);
+  const idx = list.findIndex(item => item.blobId === blobId);
+  if (idx < 0) return { changed: false, oldRemotePath: '', blobId };
+
+  const target = list[idx];
+  const oldRemotePath = target.remotePath || '';
+  const changed = !target.audioPurged || target.audioPurgedReason !== reason || Boolean(oldRemotePath);
+  const updatedItem = {
+    ...target,
+    audioPurged: true,
+    audioPurgedReason: reason,
+    audioPurgedAt: Number(target.audioPurgedAt) || now,
+    remotePath: ''
+  };
+
+  if (isArr) {
+    const nextList = raw.map(item => (item && item.blobId === blobId ? updatedItem : item));
+    task.recordings[dateStr] = nextList;
+  } else {
+    task.recordings[dateStr] = updatedItem;
+  }
+
+  if (changed) {
+    task.updatedAt = Math.max(Number(task.updatedAt) || 0, now);
+  }
+  return { changed, oldRemotePath, blobId };
+}
+
+export function pruneExpiredRecordings(state, now = Date.now()) {
+  let changedCount = 0;
+  const expiredItems = [];
+  const purgedBlobIds = [];
+  for (const child of state?.children || []) {
+    let childTouched = false;
+    for (const task of child?.tasks || []) {
+      for (const { dateStr, rec } of getAllTaskRecordingEntries(task)) {
+        if (isRecordingExpired(rec, dateStr, now)) {
+          if (!rec.audioPurged || rec.remotePath) {
+            const res = markRecordingAudioPurged(task, dateStr, rec.blobId, 'expired_30d', now);
+            if (res.changed) {
+              changedCount += 1;
+              childTouched = true;
+              expiredItems.push({ blobId: rec.blobId, remotePath: res.oldRemotePath });
+            }
+          }
+          if (rec.audioPurged && rec.blobId) {
+            purgedBlobIds.push(rec.blobId);
+          } else if (isRecordingExpired(rec, dateStr, now) && rec.blobId) {
+            purgedBlobIds.push(rec.blobId);
+          }
+        } else if (rec?.audioPurged === true && rec.blobId) {
+          purgedBlobIds.push(rec.blobId);
+        }
+      }
+    }
+    if (childTouched) {
+      child.updatedAt = Math.max(Number(child.updatedAt) || 0, now);
+    }
+  }
+  return { changedCount, expiredItems, purgedBlobIds: [...new Set(purgedBlobIds)] };
+}
+
+export function getRecordingUnavailableReason(rec, dateStr = '', options = {}) {
+  const { cloudConfigured = false, downloadError = '', now = Date.now() } = options;
+  if (rec?.audioPurgedReason === 'expired_30d' || isRecordingExpired(rec, dateStr, now)) {
+    return { code: 'expired_30d', message: '录音文件已超过 30 天保留期自动清理，仅保留朗读记录（无法放音）', canRetry: false };
+  }
+  if (rec?.audioPurgedReason === 'cloud_deleted') {
+    return { code: 'cloud_deleted', message: '云端录音文件已被清理或不存在，仅保留朗读记录（无法放音）', canRetry: false };
+  }
+  if (rec?.audioPurged) {
+    return { code: 'purged', message: '录音文件已被清理，仅保留朗读记录（无法放音）', canRetry: false };
+  }
+  if (downloadError) {
+    return { code: 'download_failed', message: `云端录音加载失败（${downloadError}），请检查网络后重试`, canRetry: true };
+  }
+  if (!rec?.remotePath && cloudConfigured) {
+    return { code: 'pending_upload', message: '录音尚未从原设备上传到云端，请等待原设备自动同步后再听', canRetry: true };
+  }
+  if (!rec?.remotePath && !cloudConfigured) {
+    return { code: 'local_missing', message: '本机录音文件已被浏览器清理或丢失（未开启云同步，无法放音）', canRetry: false };
+  }
+  return { code: 'not_cached', message: '本机暂未缓存该录音，点击可立即从云端同步', canRetry: true };
 }
 
 export function getTaskRecording(task, dateStr) {
@@ -210,6 +328,175 @@ export function clearTaskRecording(task, dateStr) {
   }
   task.updatedAt = stamp;
   return previousId;
+}
+
+export const PHOTO_MAX_PER_TASK_DAY = 5;
+
+export function isWritingText(text) {
+  return /(写|抄|练字|字帖|生字|听写|默写|口算|计算|算术|竖式|应用题|练习|练习册|作业本|试卷|卷子|填空|造句|作文|日记|看图写话|手抄报|画|涂色|描红|书写|笔算|订正|改错|write|writing|copy)/i.test(String(text || ''));
+}
+
+export function isWritingTask(task) {
+  if (task?.needPhoto === true) return true;
+  if (task?.needPhoto === false) return false;
+  return isWritingText((task?.title || '') + ' ' + (task?.detail || ''));
+}
+
+export function getTaskPhotos(task, dateStr) {
+  return normalizeRecordingList(task?.photos?.[dateStr]);
+}
+
+export function getAllTaskPhotoEntries(task) {
+  const entries = [];
+  for (const [dateStr, val] of Object.entries(task?.photos || {})) {
+    for (const photo of normalizeRecordingList(val)) {
+      entries.push({ dateStr, photo });
+    }
+  }
+  return entries;
+}
+
+export function getAllTaskPhotos(task) {
+  const list = [];
+  for (const val of Object.values(task?.photos || {})) {
+    list.push(...normalizeRecordingList(val));
+  }
+  return list;
+}
+
+export function addTaskPhoto(task, dateStr, meta) {
+  task.photos ??= {};
+  const list = normalizeRecordingList(task.photos[dateStr]).map(item => ({ ...item }));
+  const idx = list.findIndex(item => item.blobId === meta.blobId);
+  if (idx >= 0) list[idx] = { ...meta };
+  else list.push({ ...meta });
+  task.photos[dateStr] = list;
+  if (task.photoTombstones) {
+    delete task.photoTombstones[dateStr];
+    if (meta?.blobId) delete task.photoTombstones[meta.blobId];
+  }
+  task.updatedAt = Date.now();
+  return list;
+}
+
+export function removeTaskPhoto(task, dateStr, blobId) {
+  const list = normalizeRecordingList(task?.photos?.[dateStr]);
+  const target = list.find(item => item.blobId === blobId) || null;
+  if (!target) return null;
+  const remaining = list.filter(item => item.blobId !== blobId);
+  if (remaining.length) task.photos[dateStr] = remaining;
+  else if (task.photos) delete task.photos[dateStr];
+  const photoAt = Number(target.createdAt) || 0;
+  task.photoTombstones ??= {};
+  task.photoTombstones[blobId] = Math.max(Date.now(), photoAt + 1);
+  task.updatedAt = Math.max(Date.now(), photoAt + 1);
+  return target;
+}
+
+export function clearTaskPhotos(task, dateStr) {
+  const list = getTaskPhotos(task, dateStr);
+  const last = list[list.length - 1] || null;
+  const previousId = last?.blobId || '';
+  const maxAt = list.reduce((mx, item) => Math.max(mx, Number(item?.createdAt) || 0), 0);
+  if (task?.photos) delete task.photos[dateStr];
+  const stamp = Math.max(Date.now(), maxAt + 1);
+  task.photoTombstones ??= {};
+  task.photoTombstones[dateStr] = stamp;
+  for (const item of list) {
+    if (item?.blobId) task.photoTombstones[item.blobId] = stamp;
+  }
+  task.updatedAt = stamp;
+  return previousId;
+}
+
+export function isPhotoExpired(photo, dateStr = '', now = Date.now()) {
+  if (photo?.photoPurged && photo?.photoPurgedReason === 'expired_30d') return true;
+  const ts = getRecordingTimestamp(photo, dateStr);
+  return ts > 0 && (now - ts) > RECORDING_RETENTION_MS;
+}
+
+export function markPhotoPurged(task, dateStr, blobId, reason = 'expired_30d', now = Date.now()) {
+  const raw = task?.photos?.[dateStr];
+  if (!raw || !blobId) return { changed: false, oldRemotePath: '', blobId: blobId || '' };
+  const isArr = Array.isArray(raw);
+  const list = normalizeRecordingList(raw);
+  const idx = list.findIndex(item => item.blobId === blobId);
+  if (idx < 0) return { changed: false, oldRemotePath: '', blobId };
+
+  const target = list[idx];
+  const oldRemotePath = target.remotePath || '';
+  const changed = !target.photoPurged || target.photoPurgedReason !== reason || Boolean(oldRemotePath);
+  const updatedItem = {
+    ...target,
+    photoPurged: true,
+    photoPurgedReason: reason,
+    photoPurgedAt: Number(target.photoPurgedAt) || now,
+    remotePath: ''
+  };
+
+  if (isArr) {
+    task.photos[dateStr] = raw.map(item => (item && item.blobId === blobId ? updatedItem : item));
+  } else {
+    task.photos[dateStr] = updatedItem;
+  }
+
+  if (changed) {
+    task.updatedAt = Math.max(Number(task.updatedAt) || 0, now);
+  }
+  return { changed, oldRemotePath, blobId };
+}
+
+export function pruneExpiredPhotos(state, now = Date.now()) {
+  let changedCount = 0;
+  const expiredItems = [];
+  const purgedBlobIds = [];
+  for (const child of state?.children || []) {
+    let childTouched = false;
+    for (const task of child?.tasks || []) {
+      for (const { dateStr, photo } of getAllTaskPhotoEntries(task)) {
+        if (isPhotoExpired(photo, dateStr, now)) {
+          if (!photo.photoPurged || photo.remotePath) {
+            const res = markPhotoPurged(task, dateStr, photo.blobId, 'expired_30d', now);
+            if (res.changed) {
+              changedCount += 1;
+              childTouched = true;
+              expiredItems.push({ blobId: photo.blobId, remotePath: res.oldRemotePath });
+            }
+          }
+          if (photo.blobId) purgedBlobIds.push(photo.blobId);
+        } else if (photo?.photoPurged === true && photo.blobId) {
+          purgedBlobIds.push(photo.blobId);
+        }
+      }
+    }
+    if (childTouched) {
+      child.updatedAt = Math.max(Number(child.updatedAt) || 0, now);
+    }
+  }
+  return { changedCount, expiredItems, purgedBlobIds: [...new Set(purgedBlobIds)] };
+}
+
+export function getPhotoUnavailableReason(photo, dateStr = '', options = {}) {
+  const { cloudConfigured = false, downloadError = '', now = Date.now() } = options;
+  if (photo?.photoPurgedReason === 'expired_30d' || isPhotoExpired(photo, dateStr, now)) {
+    return { code: 'expired_30d', message: '作业照片已超过 30 天保留期自动清理，仅保留拍照记录（无法查看）', canRetry: false };
+  }
+  if (photo?.photoPurgedReason === 'cloud_deleted') {
+    return { code: 'cloud_deleted', message: '云端作业照片已被清理或不存在，仅保留拍照记录（无法查看）', canRetry: false };
+  }
+  if (photo?.photoPurged) {
+    return { code: 'purged', message: '作业照片已被清理，仅保留拍照记录（无法查看）', canRetry: false };
+  }
+  if (downloadError) {
+    return { code: 'download_failed', message: `云端照片加载失败（${downloadError}），请检查网络后重试`, canRetry: true };
+  }
+  if (!photo?.remotePath && cloudConfigured) {
+    return { code: 'pending_upload', message: '照片尚未从原设备上传到云端，请等待原设备自动同步后再看', canRetry: true };
+  }
+  if (!photo?.remotePath && !cloudConfigured) {
+    return { code: 'local_missing', message: '本机照片文件已被浏览器清理或丢失（未开启云同步，无法查看）', canRetry: false };
+  }
+  return { code: 'not_cached', message: '本机暂未缓存该照片，点击可立即从云端同步', canRetry: true };
 }
 
 export function formatRecordDuration(seconds) {
