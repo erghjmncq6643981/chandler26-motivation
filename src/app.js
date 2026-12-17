@@ -1,4 +1,4 @@
-import { $, esc, nowStamp, pad, photoIconSvg, subjTagClass, todayStr, toast, uid } from "./shared.js";
+import { $, calendarIconSvg, esc, nowStamp, pad, photoIconSvg, subjTagClass, todayStr, toast, uid } from "./shared.js";
 import { SAMPLE_CN, SAMPLE_EN, SAMPLE_MATH, guessSubjectByText, parseHomeworkText } from "./homework-parser.js";
 import { addTaskPhoto, addTaskRecording, canChildCompleteOnDate, clearTaskPhotos, clearTaskRecording, completeTask, firstTaskDate, formatRecordDuration, formatTaskScheduleLabel, getAllTaskPhotos, getAllTaskRecordings, getPhotoUnavailableReason, getRecordingUnavailableReason, getTaskAwardedPoints, getTaskDuration, getTaskPhotos, getTaskRecordings, getTaskStatus, getTodayEarnedPoints, HOMEWORK_FREQUENCIES, isPhotoExpired, isReadingTask, isReadingText, isRecordingExpired, isWritingTask, isWritingText, markPhotoPurged, markRecordingAudioPurged, PHOTO_MAX_PER_TASK_DAY, pruneExpiredRecordings, recordPointMutation, recordTaskDuration, removeTaskPhoto, removeTaskRecording, tasksForDate, uncompleteTask, updateTaskPoints, updateTaskSchedule, WEEKDAY_LABELS } from "./ledger.js";
 import { applyDailyPetDecay, awardPetFocusBonus, canAffordPetAction, claimDailyWish, pagePets, performFreePoke, performPetAction, PET_SPECIES, PET_WARDROBE, playPetSound, previewShibaFit, renderFocusPetCompanion, renderPetSVG, setShibaRoomItem, spawnScrubBubble, startPetAdoption, tapHatchEgg, toggleShibaWear, triggerPetAnimation } from "./pets.js";
@@ -121,6 +121,7 @@ let activeRecordModal = null;
 let recordModalTokenSeq = 0;
 let activePhotoModal = null;
 let photoModalTokenSeq = 0;
+let dpState = null;
 
 function loadCloudSyncLogs() {
   try {
@@ -1370,6 +1371,7 @@ function openModal(title, bodyHTML, wide=false){
 }
 function closeModal(){
   closePhotoLightbox();
+  dpState = null;
   activeRecordModal = null;
   recordModalTokenSeq += 1;
   activePhotoModal = null;
@@ -1386,13 +1388,151 @@ function addDaysUTC(dateStr, days) {
   return d.toISOString().slice(0, 10);
 }
 
-function scheduleFields(start, end, frequency = 'daily', weekdays = [1, 3, 5]) {
+function dpFormatDisplay(dateStr) {
+  if (!dateStr) return '不限截止';
+  return String(dateStr).replace(/-/g, '/');
+}
+
+function dpParseYearMonth(dateStr) {
+  const m = /^(\d{4})-(\d{2})-\d{2}$/.exec(String(dateStr || ''));
+  if (m) return { year: Number(m[1]), month: Number(m[2]) - 1 };
+  const today = todayStr();
+  return { year: Number(today.slice(0, 4)), month: Number(today.slice(5, 7)) - 1 };
+}
+
+function renderDatePickerPanel() {
+  const host = $('#taskDatePickerHost');
+  if (!host) return;
+  if (!dpState) {
+    host.innerHTML = '';
+    return;
+  }
+  const startVal = $('#taskStartDate')?.value || '';
+  const endVal = $('#taskEndDate')?.value || '';
+  const today = todayStr();
+  const { target, year, month, allowOpenEnd } = dpState;
+  const activeVal = target === 'start' ? startVal : endVal;
+
+  const firstDay = new Date(year, month, 1).getDay();
+  const offset = (firstDay + 6) % 7;
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
+
+  let cells = '';
+  for (let i = 0; i < offset; i++) cells += '<span class="dp-empty" aria-hidden="true"></span>';
+  for (let d = 1; d <= daysInMonth; d++) {
+    const ds = `${year}-${pad(month + 1)}-${pad(d)}`;
+    const isDisabled = target === 'end' && Boolean(startVal) && ds < startVal;
+    const isSelected = ds === activeVal;
+    const isEdge = ds === startVal || ds === endVal;
+    const isInRange = Boolean(startVal && endVal && ds > startVal && ds < endVal);
+    const isToday = ds === today;
+    const cls = [
+      'dp-day',
+      isSelected ? 'is-selected' : '',
+      !isSelected && isEdge ? 'is-edge' : '',
+      isInRange ? 'is-in-range' : '',
+      isToday ? 'is-today' : '',
+      isDisabled ? 'is-disabled' : ''
+    ].filter(Boolean).join(' ');
+    cells += `<button type="button" class="${cls}" data-a="dppickday" data-v="${ds}" ${isDisabled ? 'disabled' : ''}>${d}</button>`;
+  }
+
+  const baseDate = startVal || today;
+  const shortcuts = target === 'start'
+    ? [
+      { label: '今天', val: today },
+      { label: '明天', val: addDaysUTC(today, 1) }
+    ]
+    : [
+      { label: '仅当天', val: baseDate },
+      { label: '一周', val: addDaysUTC(baseDate, 6) },
+      { label: '两周', val: addDaysUTC(baseDate, 13) },
+      { label: '一月', val: addDaysUTC(baseDate, 29) },
+      ...(allowOpenEnd ? [{ label: '不限', val: '' }] : [])
+    ];
+
+  host.innerHTML = `<div class="dp-panel" role="dialog" aria-label="${target === 'start' ? '选择开始日期' : '选择结束日期'}">
+    <div class="dp-head">
+      <span class="dp-title">${target === 'start' ? '选择开始日期' : '选择结束日期'}</span>
+      <div class="dp-nav">
+        <button type="button" class="dp-nav-btn" data-a="dpprevmonth" aria-label="上个月">‹</button>
+        <span class="dp-ym">${year}年${month + 1}月</span>
+        <button type="button" class="dp-nav-btn" data-a="dpnextmonth" aria-label="下个月">›</button>
+        <button type="button" class="dp-close-btn" data-a="dpclose">收起</button>
+      </div>
+    </div>
+    <div class="dp-shortcuts">
+      ${shortcuts.map(s => `<button type="button" class="chip ${s.val === activeVal ? 'on' : ''}" data-a="dpquick" data-v="${esc(s.val)}">${s.label}</button>`).join('')}
+    </div>
+    <div class="dp-grid">
+      ${['一', '二', '三', '四', '五', '六', '日'].map(w => `<div class="dp-wd">${w}</div>`).join('')}
+      ${cells}
+    </div>
+  </div>`;
+}
+
+function syncScheduleDateUI() {
+  const startVal = $('#taskStartDate')?.value || '';
+  const endVal = $('#taskEndDate')?.value || '';
+  const startBtn = $('#taskStartDateBtn');
+  const endBtn = $('#taskEndDateBtn');
+  if (startBtn) {
+    const valEl = startBtn.querySelector('.dp-val');
+    if (valEl) valEl.textContent = dpFormatDisplay(startVal);
+    const open = dpState?.target === 'start';
+    startBtn.classList.toggle('is-open', open);
+    startBtn.setAttribute('aria-expanded', String(open));
+  }
+  if (endBtn) {
+    const valEl = endBtn.querySelector('.dp-val');
+    if (valEl) valEl.textContent = dpFormatDisplay(endVal);
+    const open = dpState?.target === 'end';
+    endBtn.classList.toggle('is-open', open);
+    endBtn.setAttribute('aria-expanded', String(open));
+  }
+  renderDatePickerPanel();
+}
+
+function dpApplyDate(target, val) {
+  const startIn = $('#taskStartDate');
+  const endIn = $('#taskEndDate');
+  const freqIn = $('#taskFrequency');
+  if (!startIn || !endIn) return;
+  if (target === 'start') {
+    if (!val) return;
+    startIn.value = val;
+    if (endIn.value && endIn.value < val) endIn.value = val;
+    if (freqIn?.value === 'ebbinghaus' && endIn.value && endIn.value < addDaysUTC(val, 15)) {
+      endIn.value = addDaysUTC(val, 15);
+    }
+  } else {
+    if (val && startIn.value && val < startIn.value) return;
+    endIn.value = val;
+  }
+  dpState = null;
+  syncScheduleDateUI();
+}
+
+function scheduleFields(start, end, frequency = 'daily', weekdays = [1, 3, 5], allowOpenEnd = false) {
   const activeDays = Array.isArray(weekdays) && weekdays.length ? weekdays : [1, 3, 5];
   const order = [1, 2, 3, 4, 5, 6, 0];
   return `<div class="task-schedule-fields">
-    <label>开始日期 <input id="taskStartDate" type="date" value="${esc(start)}"></label>
-    <label>结束日期 <input id="taskEndDate" type="date" value="${esc(end)}"></label>
-    <label>频次 <select id="taskFrequency">${Object.entries(HOMEWORK_FREQUENCIES).map(([key, title]) =>
+    <div>
+      <span class="dp-field-label">开始日期</span>
+      <input id="taskStartDate" type="hidden" value="${esc(start)}">
+      <button type="button" class="dp-trigger" id="taskStartDateBtn" data-a="dpopen" data-v="start" data-open-end="${allowOpenEnd ? '1' : '0'}" aria-expanded="false">
+        <span class="dp-val">${esc(dpFormatDisplay(start))}</span>${calendarIconSvg(15)}
+      </button>
+    </div>
+    <div>
+      <span class="dp-field-label">结束日期</span>
+      <input id="taskEndDate" type="hidden" value="${esc(end)}">
+      <button type="button" class="dp-trigger" id="taskEndDateBtn" data-a="dpopen" data-v="end" data-open-end="${allowOpenEnd ? '1' : '0'}" aria-expanded="false">
+        <span class="dp-val">${esc(dpFormatDisplay(end))}</span>${calendarIconSvg(15)}
+      </button>
+    </div>
+    <div id="taskDatePickerHost" class="dp-host"></div>
+    <label class="task-schedule-freq">频次 <select id="taskFrequency">${Object.entries(HOMEWORK_FREQUENCIES).map(([key, title]) =>
       `<option value="${key}" ${key === frequency ? 'selected' : ''}>${title}</option>`).join('')}</select></label>
     <div id="customWeekdaysRow" class="custom-weekdays-row" style="display:${frequency === 'custom' ? 'block' : 'none'}">
       <div class="chips" style="margin:0">${order.map(d => {
@@ -1477,7 +1617,7 @@ function openTaskEditor(child, task) {
       <span style="font-size:13px;font-weight:600">开启作业拍照</span>
       <button type="button" class="chip ${isWritingTask(task)?'on':''}" id="editTaskPhotoBtn" data-a="toggleedittaskphoto" aria-pressed="${isWritingTask(task)}">${isWritingTask(task)?'已开启':'关闭'}</button>
     </div>
-    ${scheduleFields(task.date, task.endDate ?? (task.repeat ? '' : task.date), task.frequency || 'daily', task.weekdays)}
+    ${scheduleFields(task.date, task.endDate ?? (task.repeat ? '' : task.date), task.frequency || 'daily', task.weekdays, Boolean(task.repeat && !task.endDate))}
     <div class="btn-row">
       <button class="btn btn-gho" data-a="closemodal">取消</button>
       <button class="btn btn-pri" data-a="saveedittask" data-v="${task.id}">保存</button>
@@ -2054,6 +2194,47 @@ document.addEventListener('click', async e => {
     case 'toggleweekday': {
       const pressed = el.classList.toggle('on');
       el.setAttribute('aria-pressed', String(pressed));
+      break;
+    }
+    case 'dpopen': {
+      const target = v === 'end' ? 'end' : 'start';
+      if (dpState?.target === target) {
+        dpState = null;
+      } else {
+        const curVal = target === 'start' ? $('#taskStartDate')?.value : $('#taskEndDate')?.value;
+        const refVal = curVal || $('#taskStartDate')?.value || todayStr();
+        dpState = {
+          target,
+          ...dpParseYearMonth(refVal),
+          allowOpenEnd: el.dataset.openEnd === '1'
+        };
+      }
+      syncScheduleDateUI();
+      break;
+    }
+    case 'dpclose': {
+      dpState = null;
+      syncScheduleDateUI();
+      break;
+    }
+    case 'dpprevmonth': {
+      if (!dpState) break;
+      dpState.month -= 1;
+      if (dpState.month < 0) { dpState.month = 11; dpState.year -= 1; }
+      renderDatePickerPanel();
+      break;
+    }
+    case 'dpnextmonth': {
+      if (!dpState) break;
+      dpState.month += 1;
+      if (dpState.month > 11) { dpState.month = 0; dpState.year += 1; }
+      renderDatePickerPanel();
+      break;
+    }
+    case 'dppickday':
+    case 'dpquick': {
+      if (!dpState) break;
+      dpApplyDate(dpState.target, v ?? '');
       break;
     }
     case 'editedtasksubject': {
@@ -3338,6 +3519,7 @@ document.addEventListener('change', async e => {
         endIn.value = addDaysUTC(start, 15);
       }
     }
+    syncScheduleDateUI();
     return;
   }
   if(e.target.id === 'avatarUploadInput'){
